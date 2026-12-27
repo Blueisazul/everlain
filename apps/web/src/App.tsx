@@ -66,6 +66,7 @@ import { ConfirmDialog, type ConfirmDialogState } from './components/ConfirmDial
 import { TrashModal } from './components/TrashModal';
 import { BackupRestoreModal } from './components/BackupRestoreModal';
 import { DuplicatesModal } from './components/DuplicatesModal';
+import { EverlainLogo } from './components/EverlainLogo';
 import type { SettingsTabId } from './components/SettingsModal';
 
 const LazySettingsModal = React.lazy(() =>
@@ -920,8 +921,8 @@ export function App() {
           >
             <Menu className="h-4 w-4" />
           </button>
-          <span className="flex items-center gap-1.5 text-sm font-bold tracking-tight">
-            <span className="inline-block h-2.5 w-2.5 rounded-sm bg-emerald-500" />
+          <span className="flex items-center gap-2 text-sm font-bold tracking-tight">
+            <EverlainLogo size={20} decorative />
             Everlain
           </span>
           {deviceMode === 'public' && (

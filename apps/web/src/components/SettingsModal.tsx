@@ -28,6 +28,7 @@ import { EVERLAIN_APP_VERSION, type DeviceMode, type ViewMode } from '@everlain/
 import type { AuthUser } from '../auth/authClient';
 import type { SyncStatusSnapshot } from '../sync/syncEngine';
 import { isStaticGitHubPagesHost } from '../config/apiBaseUrl';
+import { EverlainLogo } from './EverlainLogo';
 
 export type SettingsTabId =
   | 'account'
@@ -169,6 +170,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3 dark:border-slate-800">
           <div className="flex items-center gap-2">
+            <EverlainLogo size={18} decorative />
             <Settings className="h-4 w-4 text-emerald-600" />
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
               Configuración de Everlain
@@ -768,13 +770,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {activeTab === 'about' && (
               <section className="space-y-4">
-                <div>
-                  <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    Acerca de Everlain
-                  </h3>
-                  <p className="mt-1 text-xs text-slate-500">
-                    Aplicación personal de notas offline-first, autohospedable, 100% código abierto y coste operativo USD 0.
-                  </p>
+                <div className="flex items-center gap-3">
+                  <EverlainLogo size={36} />
+                  <div>
+                    <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                      Acerca de Everlain
+                    </h3>
+                    <p className="mt-0.5 text-xs text-slate-500">
+                      Aplicación personal de notas offline-first, autohospedable, 100% código abierto y coste operativo USD 0.
+                    </p>
+                  </div>
                 </div>
 
                 <div className="divide-y divide-slate-200 rounded-lg border border-slate-200 text-xs dark:divide-slate-800 dark:border-slate-800">
