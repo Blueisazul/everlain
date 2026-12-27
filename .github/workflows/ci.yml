@@ -1,0 +1,58 @@
+name: Everlain CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    name: Typecheck, Tests & Web/PWA Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  couchdb-integration:
+    name: Live Apache CouchDB 3.4 Health Check
+    runs-on: ubuntu-latest
+    services:
+      couchdb:
+        image: apache/couchdb:3.4
+        env:
+          COUCHDB_USER: everlain_ci
+          COUCHDB_PASSWORD: everlain_ci_password
+        ports:
+          - 5984:5984
+        options: >-
+          --health-cmd "curl -fsS http://127.0.0.1:5984/_up || exit 1"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Verify live CouchDB 3.4 adapter sync
+        env:
+          COUCHDB_URL: http://127.0.0.1:5984
+          COUCHDB_USER: everlain_ci
+          COUCHDB_PASSWORD: everlain_ci_password
+        run: |
+          node --input-type=module -e "
+            const res = await fetch(process.env.COUCHDB_URL + '/_up');
+            if (!res.ok) throw new Error('CouchDB not healthy: ' + res.status);
+            console.log('CouchDB 3.4 _up:', await res.text());
+          "
+          npm run test --workspace=@everlain/api
