@@ -1,0 +1,22 @@
+{
+  "name": "everlain",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Offline-first, self-hosted, zero-cost personal notes application",
+  "license": "MIT",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev:web": "npm run dev --workspace=@everlain/web",
+    "dev:api": "npm run dev --workspace=@everlain/api",
+    "build": "npm run build --workspace=@everlain/core && npm run build --workspace=@everlain/web && npm run build --workspace=@everlain/api",
+    "test": "npm run test --workspace=@everlain/core && npm run test --workspace=@everlain/web && npm run test --workspace=@everlain/api",
+    "typecheck": "npm run typecheck --workspace=@everlain/core && npm run typecheck --workspace=@everlain/web && npm run typecheck --workspace=@everlain/api"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.2",
+    "vitest": "^3.1.1"
+  }
+}
