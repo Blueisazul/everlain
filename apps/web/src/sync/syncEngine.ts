@@ -81,7 +81,12 @@ export class HttpSyncTransport implements SyncTransport {
   }
 }
 
-const CHECKPOINT_STORAGE_KEY = 'everlain_sync_checkpoints_v1';
+const CHECKPOINT_STORAGE_PREFIX = 'everlain_sync_checkpoints_v1';
+
+function getCheckpointKey(ownerId: string): string {
+  const safeOwner = ownerId.trim() || 'local';
+  return `${CHECKPOINT_STORAGE_PREFIX}:${safeOwner}`;
+}
 
 export class EverlainSyncEngine {
   private checkpoints: Record<SyncEntityType, number> = {
@@ -103,7 +108,10 @@ export class EverlainSyncEngine {
   ) {
     if (deviceMode === 'personal' && typeof localStorage !== 'undefined') {
       try {
-        const saved = localStorage.getItem(CHECKPOINT_STORAGE_KEY);
+        const scopedKey = getCheckpointKey(this.repo.getOwnerId());
+        const saved =
+          localStorage.getItem(scopedKey) ??
+          localStorage.getItem(CHECKPOINT_STORAGE_PREFIX);
         if (saved) {
           this.checkpoints = { ...this.checkpoints, ...(JSON.parse(saved) as Record<SyncEntityType, number>) };
         }
@@ -121,7 +129,10 @@ export class EverlainSyncEngine {
   private saveCheckpoints(): void {
     if (this.deviceMode === 'personal' && typeof localStorage !== 'undefined') {
       try {
-        localStorage.setItem(CHECKPOINT_STORAGE_KEY, JSON.stringify(this.checkpoints));
+        localStorage.setItem(
+          getCheckpointKey(this.repo.getOwnerId()),
+          JSON.stringify(this.checkpoints)
+        );
       } catch {
         // ignore quota errors
       }
