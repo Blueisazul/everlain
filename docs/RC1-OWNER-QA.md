@@ -4,24 +4,21 @@
 
 ---
 
-## 1. Configuración pendiente en GitHub Pages (1 minuto)
+## 1. Estado de GitHub Pages (Ya verificado en Mission 03)
 
-1. Abre `https://github.com/Blueisazul/everlain/settings/pages`.
-2. En **Build and deployment → Source**, selecciona **GitHub Actions** (reemplazando *Deploy from a branch*).
-3. Guarda el cambio y verifica en `https://github.com/Blueisazul/everlain/actions` que futuros pushes solo ejecutan `Deploy Everlain Web to GitHub Pages` (y ya no `pages build and deployment`).
-4. Abre `https://blueisazul.github.io/everlain/` en una pestaña privada y verifica que carga la aplicación React/PWA (no el README).
+- **Completado automáticamente:** `build_type` actualizado a **`workflow` (GitHub Actions)** mediante la API de GitHub y verificado en `https://blueisazul.github.io/everlain/` (`HTTP 200`, app React/PWA + `everlain-logo.png`). No requiere acción manual adicional.
 
 ---
 
 ## 2. Checklist de Instalación en Windows
 
-1. Descarga el artefacto más reciente `everlain-windows-installers` (ID `17980026451` en `https://github.com/Blueisazul/everlain/actions/runs/52118568679`) o usa el instalador local.
+1. Descarga el artefacto más reciente `everlain-windows-installers` desde la ejecución verde más reciente en `main` en `https://github.com/Blueisazul/everlain/actions/workflows/ci.yml` (o compila localmente con `npm run tauri --workspace=@everlain/web -- build`).
 2. Verifica integridad SHA-256 contra `SHA256SUMS.txt`:
    ```powershell
    Get-FileHash .\Everlain_0.1.0_x64-setup.exe -Algorithm SHA256
    ```
 3. Ejecuta `Everlain_0.1.0_x64-setup.exe` (NSIS) o `Everlain_0.1.0_x64_en-US.msi` (MSI).
-4. Confirma que Everlain se instala sin errores, aparece en el menú Inicio y abre su ventana nativa WebView2.
+4. Confirma que Everlain se instala sin errores, muestra el icono oficial en el menú Inicio, abre su ventana nativa WebView2 y muestra el commit actual en **Configuración → Información y versión**.
 
 ---
 
@@ -42,6 +39,6 @@
 
 ## 4. Criterio de Aprobación del Propietario
 
-- [ ] QA-01 a QA-07 marcados como `PASS` (y QA-08 si se prueba backend local).
-- [ ] GitHub Pages Source configurado en **GitHub Actions**.
+- [ ] QA-01 a QA-07 marcados como `PASS` (y QA-08 si se prueba backend propio).
+- [x] GitHub Pages Source configurado en **GitHub Actions** (`workflow`, verificado en Mission 03).
 - [ ] Autorización expresa del propietario para etiquetar y publicar **`v0.1.0-rc.1`**.
