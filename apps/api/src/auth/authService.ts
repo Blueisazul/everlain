@@ -7,6 +7,7 @@ export interface UserRecord {
   email: string;
   name: string;
   createdAt: string;
+  mustChangePassword?: boolean;
 }
 
 export interface SessionRecord {
@@ -28,8 +29,19 @@ export interface AuthServiceOptions {
 }
 
 const MAX_PASSWORD_LENGTH = 256;
+const USERNAME_PATTERN = /^[a-z0-9._-]{3,64}$/;
 const DUMMY_PASSWORD_HASH =
   '00000000000000000000000000000000:' + '0'.repeat(128);
+
+export function isValidAccountIdentifier(raw: string): boolean {
+  const normalized = raw.trim().toLowerCase();
+  if (!normalized) return false;
+  if (normalized.includes('@')) {
+    const parts = normalized.split('@');
+    return parts.length === 2 && parts[0].length > 0 && parts[1].includes('.');
+  }
+  return USERNAME_PATTERN.test(normalized);
+}
 
 function hashPassword(password: string): string {
   const salt = randomBytes(16).toString('hex');
@@ -70,7 +82,8 @@ export class EverlainAuthService {
         email TEXT NOT NULL UNIQUE,
         name TEXT NOT NULL,
         password_hash TEXT NOT NULL,
-        created_at TEXT NOT NULL
+        created_at TEXT NOT NULL,
+        must_change_password INTEGER NOT NULL DEFAULT 0
       );
 
       CREATE TABLE IF NOT EXISTS sessions (
@@ -87,6 +100,80 @@ export class EverlainAuthService {
       CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
       CREATE INDEX IF NOT EXISTS idx_sessions_token ON sessions(token_hash);
     `);
+
+    // Backward-compatible column check for existing SQLite databases
+    const columns = this.db.prepare('PRAGMA table_info(users)').all() as Array<{ name: string }>;
+    if (!columns.some((col) => col.name === 'must_change_password')) {
+      this.db.exec('ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0;');
+    }
+  }
+
+  bootstrapUser(input: {
+    identifier: string;
+    password: string;
+    name?: string;
+    mustChangePassword?: boolean;
+  }): { created: boolean; user: UserRecord } {
+    const normalizedId = input.identifier.trim().toLowerCase();
+    const displayName = (input.name ?? input.identifier).trim();
+    if (!isValidAccountIdentifier(normalizedId)) {
+      throw new Error('Identificador de usuario o correo inválido.');
+    }
+    if (!input.password || input.password.length < 8) {
+      throw new Error('La contraseña debe tener al menos 8 caracteres.');
+    }
+    if (input.password.length > MAX_PASSWORD_LENGTH) {
+      throw new Error(`La contraseña no puede superar los ${MAX_PASSWORD_LENGTH} caracteres.`);
+    }
+
+    const existing = this.db
+      .prepare(
+        'SELECT id, email, name, created_at, must_change_password FROM users WHERE email = ?'
+      )
+      .get(normalizedId) as
+      | {
+          id: string;
+          email: string;
+          name: string;
+          created_at: string;
+          must_change_password: number;
+        }
+      | undefined;
+
+    if (existing) {
+      return {
+        created: false,
+        user: {
+          id: existing.id,
+          email: existing.email,
+          name: existing.name,
+          createdAt: existing.created_at,
+          mustChangePassword: existing.must_change_password === 1,
+        },
+      };
+    }
+
+    const id = randomUUID();
+    const now = new Date().toISOString();
+    const passwordHash = hashPassword(input.password);
+    const mustChange = input.mustChangePassword ? 1 : 0;
+
+    this.db
+      .prepare(
+        'INSERT INTO users (id, email, name, password_hash, created_at, must_change_password) VALUES (?, ?, ?, ?, ?, ?)'
+      )
+      .run(id, normalizedId, displayName, passwordHash, now, mustChange);
+
+    return {
+      created: true,
+      user: {
+        id,
+        email: normalizedId,
+        name: displayName,
+        createdAt: now,
+        mustChangePassword: mustChange === 1,
+      },
+    };
   }
 
   register(input: {
@@ -97,8 +184,8 @@ export class EverlainAuthService {
   }): { user: UserRecord; session: SessionRecord; token: string } {
     const email = input.email.trim().toLowerCase();
     const name = input.name.trim();
-    if (!email || !email.includes('@')) {
-      throw new Error('Correo electrónico inválido.');
+    if (!isValidAccountIdentifier(email)) {
+      throw new Error('Usuario o correo electrónico inválido (usa un correo o un ID de 3–64 caracteres).');
     }
     if (!name) {
       throw new Error('El nombre es obligatorio.');
@@ -114,7 +201,7 @@ export class EverlainAuthService {
       .prepare('SELECT id FROM users WHERE email = ?')
       .get(email) as { id: string } | undefined;
     if (existing) {
-      throw new Error('Ya existe una cuenta registrada con ese correo.');
+      throw new Error('Ya existe una cuenta registrada con ese identificador.');
     }
 
     const id = randomUUID();
@@ -123,11 +210,11 @@ export class EverlainAuthService {
 
     this.db
       .prepare(
-        'INSERT INTO users (id, email, name, password_hash, created_at) VALUES (?, ?, ?, ?, ?)'
+        'INSERT INTO users (id, email, name, password_hash, created_at, must_change_password) VALUES (?, ?, ?, ?, ?, 0)'
       )
       .run(id, email, name, passwordHash, now);
 
-    const user: UserRecord = { id, email, name, createdAt: now };
+    const user: UserRecord = { id, email, name, createdAt: now, mustChangePassword: false };
     const { session, token } = this.createSession(user.id, input.deviceMode);
     return { user, session, token };
   }
@@ -139,16 +226,25 @@ export class EverlainAuthService {
   }): { user: UserRecord; session: SessionRecord; token: string } {
     const email = input.email.trim().toLowerCase();
     const row = this.db
-      .prepare('SELECT id, email, name, password_hash, created_at FROM users WHERE email = ?')
+      .prepare(
+        'SELECT id, email, name, password_hash, created_at, must_change_password FROM users WHERE email = ?'
+      )
       .get(email) as
-      | { id: string; email: string; name: string; password_hash: string; created_at: string }
+      | {
+          id: string;
+          email: string;
+          name: string;
+          password_hash: string;
+          created_at: string;
+          must_change_password: number;
+        }
       | undefined;
 
     if (!input.password || input.password.length > MAX_PASSWORD_LENGTH) {
       throw new Error('Credenciales inválidas.');
     }
     if (!row) {
-      // Mitigate email-existence timing side-channel
+      // Mitigate account-existence timing side-channel
       verifyPassword(input.password, DUMMY_PASSWORD_HASH);
       throw new Error('Credenciales inválidas.');
     }
@@ -161,6 +257,7 @@ export class EverlainAuthService {
       email: row.email,
       name: row.name,
       createdAt: row.created_at,
+      mustChangePassword: row.must_change_password === 1,
     };
     const { session, token } = this.createSession(user.id, input.deviceMode);
     return { user, session, token };

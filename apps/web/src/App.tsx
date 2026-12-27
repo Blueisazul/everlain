@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  BookOpen,
   Check,
   CheckSquare,
   ChevronDown,
@@ -8,26 +9,21 @@ import {
   Cloud,
   CloudOff,
   Copy,
-  CopyCheck,
   Download,
   Edit3,
   FolderInput,
-  HardDrive,
   Layers,
   LayoutGrid,
   List,
-  Lock,
   Menu,
-  Moon,
   Plus,
   RefreshCw,
   RotateCcw,
   Search,
+  Settings,
   Sparkles,
   Square,
-  Sun,
   Trash2,
-  Upload,
   User,
 } from 'lucide-react';
 import {
@@ -54,7 +50,11 @@ import {
 import { EverlainRepository } from './db/repository';
 import { EverlainSyncEngine, HttpSyncTransport, type SyncStatusSnapshot } from './sync/syncEngine';
 import { EverlainAuthClient, type AuthUser } from './auth/authClient';
-import { resolveApiBaseUrl } from './config/apiBaseUrl';
+import {
+  getStoredApiBaseUrl,
+  resolveApiBaseUrl,
+  setStoredApiBaseUrl,
+} from './config/apiBaseUrl';
 import { Sidebar } from './components/Sidebar';
 import { NoteEditorModal } from './components/NoteEditorModal';
 import { CollectionEditor } from './components/CollectionEditor';
@@ -66,6 +66,14 @@ import { ConfirmDialog, type ConfirmDialogState } from './components/ConfirmDial
 import { TrashModal } from './components/TrashModal';
 import { BackupRestoreModal } from './components/BackupRestoreModal';
 import { DuplicatesModal } from './components/DuplicatesModal';
+import type { SettingsTabId } from './components/SettingsModal';
+
+const LazySettingsModal = React.lazy(() =>
+  import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal }))
+);
+const LazyDocumentView = React.lazy(() =>
+  import('./components/DocumentView').then((m) => ({ default: m.DocumentView }))
+);
 
 const INACTIVITY_LOCK_MS = 15 * 60 * 1000;
 const PIN_STORAGE_KEY = 'everlain_lock_pin_v1';
@@ -152,10 +160,13 @@ export function App() {
   const [trashOpen, setTrashOpen] = useState(false);
   const [backupModalOpen, setBackupModalOpen] = useState(false);
   const [duplicatesOpen, setDuplicatesOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTabId>('account');
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
 
   const [locked, setLocked] = useState(false);
   const [pinRecord, setPinRecord] = useState<StoredPinRecord | null>(() => readStoredPin());
+  const [customApiUrl, setCustomApiUrl] = useState<string>(() => getStoredApiBaseUrl());
 
   const [user, setUser] = useState<AuthUser | null>(null);
   const [currentSessionId, setCurrentSessionId] = useState<string | null>(null);
@@ -173,9 +184,20 @@ export function App() {
   const dbRef = useRef<EverlainDatabase | null>(null);
   const repoRef = useRef<EverlainRepository | null>(null);
   const syncRef = useRef<EverlainSyncEngine | null>(null);
-  const apiBaseUrl = useMemo(() => resolveApiBaseUrl(), []);
+  const apiBaseUrl = useMemo(
+    () => resolveApiBaseUrl(undefined, undefined, customApiUrl),
+    [customApiUrl]
+  );
   const authClient = useMemo(() => new EverlainAuthClient(apiBaseUrl), [apiBaseUrl]);
   const globalSearchRef = useRef<HTMLInputElement | null>(null);
+
+  const handleChangeApiBaseUrl = useCallback(
+    (nextUrl: string) => {
+      const normalized = setStoredApiBaseUrl(nextUrl, deviceMode);
+      setCustomApiUrl(normalized);
+    },
+    [deviceMode]
+  );
 
   const markSaved = useCallback(() => {
     setSavedIndicator('Guardado localmente');
@@ -966,63 +988,24 @@ export function App() {
 
           <button
             type="button"
-            onClick={() => setDuplicatesOpen(true)}
-            title="Centro de revisión de duplicados"
-            aria-label="Revisar duplicados"
-            className="rounded-md p-1.5 text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+            onClick={() => {
+              setSettingsInitialTab('account');
+              setSettingsOpen(true);
+            }}
+            title="Configuración, herramientas, respaldos y descargas"
+            aria-label="Abrir configuración"
+            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
           >
-            <CopyCheck className="h-3.5 w-3.5" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setTrashOpen(true)}
-            title={`Papelera (${trashCount})`}
-            aria-label="Abrir papelera"
-            className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-            {trashCount > 0 && <span className="text-[10px] font-semibold">{trashCount}</span>}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setImporterOpen(true)}
-            title="Importación masiva"
-            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
-          >
-            <Upload className="h-3.5 w-3.5" />
-            <span className="hidden xl:inline">Importar</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setBackupModalOpen(true)}
-            title="Almacenamiento, copias de seguridad y restauración"
-            aria-label="Almacenamiento y respaldos"
-            className="rounded-md p-1.5 text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
-          >
-            <HardDrive className="h-3.5 w-3.5" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setLocked(true)}
-            title="Bloquear interfaz"
-            aria-label="Bloquear interfaz"
-            className="rounded-md p-1.5 text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
-          >
-            <Lock className="h-3.5 w-3.5" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setDarkMode((d) => !d)}
-            title={darkMode ? 'Cambiar a tema claro' : 'Cambiar a tema oscuro'}
-            aria-label="Alternar tema"
-            className="rounded-md p-1.5 text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
-          >
-            {darkMode ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+            <Settings className="h-3.5 w-3.5" />
+            <span className="hidden md:inline">Configuración</span>
+            {trashCount > 0 && (
+              <span
+                title={`${trashCount} elemento(s) en papelera`}
+                className="rounded-full bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 dark:bg-slate-700 dark:text-slate-200"
+              >
+                {trashCount}
+              </span>
+            )}
           </button>
 
           <button
@@ -1173,6 +1156,7 @@ export function App() {
                         { id: 'auto', label: 'Auto', icon: Sparkles },
                         { id: 'compact', label: 'Compacto', icon: LayoutGrid },
                         { id: 'rows', label: 'Filas', icon: List },
+                        { id: 'document', label: 'Documento', icon: BookOpen },
                       ] as const
                     ).map(({ id, label, icon: Icon }) => (
                       <button
@@ -1390,7 +1374,7 @@ export function App() {
             </div>
           )}
 
-          {/* Collection Editor OR Grouped / Flat Intelligent Note List */}
+          {/* Collection Editor OR Document View OR Grouped / Flat Intelligent Note List */}
           {collectionEditorOpen && activeSubcategory ? (
             <CollectionEditor
               subcategory={activeSubcategory}
@@ -1415,6 +1399,56 @@ export function App() {
               }}
               onClose={() => setCollectionEditorOpen(false)}
             />
+          ) : viewMode === 'document' ? (
+            <Suspense
+              fallback={
+                <div className="p-6 text-center text-xs text-slate-400">
+                  Cargando vista Documento...
+                </div>
+              }
+            >
+              <LazyDocumentView
+                title={
+                  selectedSubcategoryId
+                    ? `${categoryNameById.get(selectedCategoryId ?? '') ?? ''} / ${subcategoryNameById.get(selectedSubcategoryId) ?? ''}`
+                    : selectedCategoryId
+                      ? categoryNameById.get(selectedCategoryId) ?? 'Documento Everlain'
+                      : 'Documento Everlain'
+                }
+                notes={visibleNotes}
+                allNotes={notes}
+                subcategories={subcategories}
+                defaultSubcategoryId={
+                  selectedSubcategoryId ?? availableSubcategories[0]?.id ?? subcategories[0]?.id ?? null
+                }
+                subcategoryNameById={subcategoryNameById}
+                onCreateBlock={async (input) => {
+                  await repoRef.current?.createNote(input);
+                  markSaved();
+                  await refreshData();
+                  triggerSyncIfAuthenticated();
+                }}
+                onUpdateBlock={async (noteId, patch) => {
+                  await repoRef.current?.updateNote(noteId, patch);
+                  markSaved();
+                  await refreshData();
+                  triggerSyncIfAuthenticated();
+                }}
+                onReorderBlocks={async (patches) => {
+                  await repoRef.current?.updateNoteSortOrders(patches);
+                  markSaved();
+                  await refreshData();
+                  triggerSyncIfAuthenticated();
+                }}
+                onInsertExistingNote={async (noteId, targetSubId) => {
+                  await repoRef.current?.updateNote(noteId, { subcategoryId: targetSubId });
+                  markSaved();
+                  await refreshData();
+                  triggerSyncIfAuthenticated();
+                }}
+                onDeleteBlock={(note) => requestDeleteNote(note)}
+              />
+            </Suspense>
           ) : visibleNotes.length === 0 ? (
             <div className="flex flex-1 flex-col items-center justify-center rounded-lg border border-dashed border-slate-300 bg-white/60 p-8 text-center dark:border-slate-800 dark:bg-slate-900/40">
               <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
@@ -1587,10 +1621,53 @@ export function App() {
           user={user}
           currentSessionId={currentSessionId}
           deviceMode={deviceMode}
+          apiBaseUrl={apiBaseUrl}
+          onChangeApiBaseUrl={handleChangeApiBaseUrl}
           onChangeDeviceMode={(mode) => setDeviceMode(mode)}
           onAuthChanged={handleAuthChanged}
           onClose={() => setAuthModalOpen(false)}
         />
+      )}
+
+      {settingsOpen && (
+        <Suspense fallback={null}>
+          <LazySettingsModal
+            initialTab={settingsInitialTab}
+            user={user}
+            deviceMode={deviceMode}
+            darkMode={darkMode}
+            viewMode={viewMode}
+            groupedView={groupedView}
+            isOnline={isOnline}
+            syncStatus={syncStatus}
+            apiBaseUrl={apiBaseUrl}
+            hasPin={Boolean(pinRecord)}
+            counts={{
+              categories: categories.length,
+              subcategories: subcategories.length,
+              notes: notes.length,
+              trash: trashCount,
+              conflicts: conflicts.length,
+            }}
+            onChangeDeviceMode={(mode) => setDeviceMode(mode)}
+            onToggleDarkMode={() => setDarkMode((d) => !d)}
+            onChangeViewMode={(mode) => setViewMode(mode)}
+            onToggleGroupedView={() => setGroupedView((g) => !g)}
+            onChangeApiBaseUrl={handleChangeApiBaseUrl}
+            onSyncNow={() => {
+              if (user && isOnline) void syncRef.current?.syncOnce();
+            }}
+            onOpenAuth={() => setAuthModalOpen(true)}
+            onOpenBackup={() => setBackupModalOpen(true)}
+            onExportBackup={handleExportBackup}
+            onOpenDuplicates={() => setDuplicatesOpen(true)}
+            onOpenTrash={() => setTrashOpen(true)}
+            onOpenImporter={() => setImporterOpen(true)}
+            onOpenConflicts={() => setConflictsOpen(true)}
+            onLockNow={() => setLocked(true)}
+            onClose={() => setSettingsOpen(false)}
+          />
+        </Suspense>
       )}
 
       {trashOpen && (

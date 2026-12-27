@@ -31,6 +31,7 @@ export interface RxNoteDoc {
   content: string;
   comment: string;
   sortOrder: number;
+  blockKind?: 'structured' | 'freeform';
   syncRevision: number;
   createdAt: string;
   updatedAt: string;
@@ -106,6 +107,7 @@ export const noteSchema: RxJsonSchema<RxNoteDoc> = {
     content: { type: 'string' },
     comment: { type: 'string' },
     sortOrder: { type: 'number' },
+    blockKind: { type: 'string', maxLength: 24 },
     syncRevision: { type: 'number' },
     createdAt: { type: 'string', maxLength: 40 },
     updatedAt: { type: 'string', maxLength: 40 },
