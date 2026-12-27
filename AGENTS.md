@@ -33,4 +33,4 @@
 | T-007 | Fase 4 | MVP funcional (CRUD, sidebar, búsqueda, importador, editores, tags/filas) | Agente UX/UI | Completada | T-004 |
 | T-008 | Fase 5 | API segura, sesiones, autorización, modo personal/público y bloqueo | Agente de seguridad | Completada | T-006 |
 | T-009 | Fase 6 | Sincronización completa autenticada con reintentos y pruebas E2E | Agente de persistencia + QA | Completada | T-007, T-008 |
-| T-010 | Fase 7 | Estabilización, exportación/respaldo, accesibilidad y verificación final | Agente QA + Arquitecto | En progreso | T-009 |
+| T-010 | Fase 7 | Estabilización, distribución (Pages + artefactos CI), QA y preparación RC1 | Agente QA + Arquitecto | En progreso (Mission 02) | T-009 |
