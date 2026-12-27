@@ -27,6 +27,10 @@ export interface AuthServiceOptions {
   publicIdleTimeoutMs?: number;
 }
 
+const MAX_PASSWORD_LENGTH = 256;
+const DUMMY_PASSWORD_HASH =
+  '00000000000000000000000000000000:' + '0'.repeat(128);
+
 function hashPassword(password: string): string {
   const salt = randomBytes(16).toString('hex');
   const derived = scryptSync(password, salt, 64).toString('hex');
@@ -102,6 +106,9 @@ export class EverlainAuthService {
     if (!input.password || input.password.length < 8) {
       throw new Error('La contraseña debe tener al menos 8 caracteres.');
     }
+    if (input.password.length > MAX_PASSWORD_LENGTH) {
+      throw new Error(`La contraseña no puede superar los ${MAX_PASSWORD_LENGTH} caracteres.`);
+    }
 
     const existing = this.db
       .prepare('SELECT id FROM users WHERE email = ?')
@@ -137,7 +144,15 @@ export class EverlainAuthService {
       | { id: string; email: string; name: string; password_hash: string; created_at: string }
       | undefined;
 
-    if (!row || !verifyPassword(input.password, row.password_hash)) {
+    if (!input.password || input.password.length > MAX_PASSWORD_LENGTH) {
+      throw new Error('Credenciales inválidas.');
+    }
+    if (!row) {
+      // Mitigate email-existence timing side-channel
+      verifyPassword(input.password, DUMMY_PASSWORD_HASH);
+      throw new Error('Credenciales inválidas.');
+    }
+    if (!verifyPassword(input.password, row.password_hash)) {
       throw new Error('Credenciales inválidas.');
     }
 

@@ -30,7 +30,11 @@ export function createEverlainApp(options: CreateAppOptions = {}) {
   const app = new Hono();
   const auth = options.authService ?? new EverlainAuthService(options.authOptions);
   const syncStore = options.syncStore ?? new SqliteSyncStore(':memory:');
-  const secureCookies = options.secureCookies ?? process.env.NODE_ENV === 'production';
+  const secureCookies =
+    options.secureCookies ??
+    (process.env.SECURE_COOKIES !== undefined
+      ? process.env.SECURE_COOKIES === 'true'
+      : process.env.NODE_ENV === 'production');
   const trustedOrigins = options.trustedOrigins ?? [
     'http://localhost:5173',
     'http://127.0.0.1:5173',
@@ -79,6 +83,14 @@ export function createEverlainApp(options: CreateAppOptions = {}) {
       windowMs: 60_000,
       max: options.authRateLimitMax ?? 10,
       keyPrefix: 'auth-register',
+    })
+  );
+  app.use(
+    '/api/sync/*',
+    createRateLimitMiddleware({
+      windowMs: 60_000,
+      max: 120,
+      keyPrefix: 'sync',
     })
   );
 
@@ -191,14 +203,23 @@ export function createEverlainApp(options: CreateAppOptions = {}) {
     const verified = auth.verifySession(token);
     if (!verified) return c.json({ error: 'No autenticado.' }, 401);
 
-    const body = (await c.req.json()) as SyncPullRequest;
-    const limit = body.limit ?? 200;
+    let body: SyncPullRequest;
+    try {
+      body = (await c.req.json()) as SyncPullRequest;
+    } catch {
+      return c.json({ error: 'Cuerpo JSON inválido.' }, 400);
+    }
+    if (!body || typeof body !== 'object') {
+      return c.json({ error: 'Solicitud de sincronización inválida.' }, 400);
+    }
+
+    const limit = typeof body.limit === 'number' ? Math.max(1, Math.min(body.limit, 500)) : 200;
     const ownerId = verified.user.id;
 
     const [categories, subcategories, notes] = await Promise.all([
-      syncStore.pull(ownerId, 'categories', body.checkpoints?.categories ?? 0, limit),
-      syncStore.pull(ownerId, 'subcategories', body.checkpoints?.subcategories ?? 0, limit),
-      syncStore.pull(ownerId, 'notes', body.checkpoints?.notes ?? 0, limit),
+      syncStore.pull(ownerId, 'categories', Number(body.checkpoints?.categories ?? 0) || 0, limit),
+      syncStore.pull(ownerId, 'subcategories', Number(body.checkpoints?.subcategories ?? 0) || 0, limit),
+      syncStore.pull(ownerId, 'notes', Number(body.checkpoints?.notes ?? 0) || 0, limit),
     ]);
 
     return c.json({
@@ -214,9 +235,20 @@ export function createEverlainApp(options: CreateAppOptions = {}) {
     const verified = auth.verifySession(token);
     if (!verified) return c.json({ error: 'No autenticado.' }, 401);
 
-    const body = (await c.req.json()) as SyncPushRequest;
-    const mutations = Array.isArray(body.mutations) ? body.mutations : [];
-    const results = await syncStore.push(verified.user.id, mutations);
+    let body: SyncPushRequest;
+    try {
+      body = (await c.req.json()) as SyncPushRequest;
+    } catch {
+      return c.json({ error: 'Cuerpo JSON inválido.' }, 400);
+    }
+    if (!body || !Array.isArray(body.mutations)) {
+      return c.json({ error: 'El campo "mutations" debe ser un arreglo.' }, 400);
+    }
+    if (body.mutations.length > 500) {
+      return c.json({ error: 'Lote de sincronización excede el máximo permitido (500).' }, 413);
+    }
+
+    const results = await syncStore.push(verified.user.id, body.mutations);
 
     return c.json({
       results,

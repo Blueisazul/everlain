@@ -28,7 +28,10 @@ services:
         condition: service_healthy
     environment:
       PORT: 3001
+      HOST: 0.0.0.0
       NODE_ENV: production
+      # Mantener en "false" solo en HTTP local; cambiar a "true" detras de TLS/HTTPS
+      SECURE_COOKIES: ${SECURE_COOKIES:-false}
       EVERLAIN_DATA_DIR: /app/data
       EVERLAIN_SYNC_BACKEND: couchdb
       COUCHDB_URL: http://couchdb:5984

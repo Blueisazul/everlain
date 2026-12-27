@@ -10,15 +10,18 @@ export function createCsrfMiddleware(trustedOrigins: string[]): MiddlewareHandle
       const origin = c.req.header('origin');
       const secFetchSite = c.req.header('sec-fetch-site');
 
-      if (secFetchSite && secFetchSite === 'cross-site') {
-        return c.json({ error: 'Solicitud cross-site bloqueada por protección CSRF.' }, 403);
-      }
-
-      if (origin) {
-        const normalized = origin.replace(/\/$/, '');
-        if (!allowed.has(normalized)) {
+      if (origin !== undefined) {
+        const normalized = origin.trim().replace(/\/$/, '');
+        if (!normalized || !allowed.has(normalized)) {
           return c.json({ error: 'Origen no autorizado (CSRF).' }, 403);
         }
+        // Explicitly allow-listed Origin (including Tauri http://tauri.localhost) is permitted
+        await next();
+        return;
+      }
+
+      if (secFetchSite && secFetchSite === 'cross-site') {
+        return c.json({ error: 'Solicitud cross-site bloqueada por protección CSRF.' }, 403);
       }
     }
     await next();

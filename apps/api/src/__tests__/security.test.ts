@@ -63,4 +63,68 @@ describe('Bloque D — Security hardening verification', () => {
     });
     expect(denied.headers.get('access-control-allow-origin')).toBeFalsy();
   });
+
+  it('permits trusted Tauri cross-site POST while rejecting oversized sync payloads and spoofed X-Forwarded-For', async () => {
+    const { app } = createEverlainApp({ authRateLimitMax: 2 });
+
+    // Tauri WebView2 sends Origin: http://tauri.localhost + Sec-Fetch-Site: cross-site
+    const reg = await app.request('/api/auth/register', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'http://tauri.localhost',
+        'Sec-Fetch-Site': 'cross-site',
+      },
+      body: JSON.stringify({
+        email: 'tauri@everlain.local',
+        password: 'StrongPassword123',
+        name: 'DesktopUser',
+        deviceMode: 'personal',
+      }),
+    });
+    expect(reg.status).toBe(201);
+    const cookie = (reg.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
+
+    // Rejects oversized sync batch (> 500 mutations) with 413
+    const hugeBatch = Array.from({ length: 501 }, (_, i) => ({
+      clientMutationId: `m-${i}`,
+      entityType: 'notes',
+      doc: { id: `n-${i}` },
+      assumedMasterRevision: 0,
+    }));
+    const pushRes = await app.request('/api/sync/push', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'http://tauri.localhost',
+        'Sec-Fetch-Site': 'cross-site',
+        Cookie: cookie,
+      },
+      body: JSON.stringify({ mutations: hugeBatch }),
+    });
+    expect(pushRes.status).toBe(413);
+
+    // Spoofing X-Forwarded-For does NOT bypass rate limit when TRUST_PROXY is disabled
+    for (let i = 0; i < 2; i += 1) {
+      await app.request('/api/auth/login', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: 'http://localhost:5173',
+          'X-Forwarded-For': `10.0.0.${i + 1}`,
+        },
+        body: JSON.stringify({ email: 'missing@everlain.local', password: 'wrongpassword' }),
+      });
+    }
+    const blocked = await app.request('/api/auth/login', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'http://localhost:5173',
+        'X-Forwarded-For': '10.0.0.99',
+      },
+      body: JSON.stringify({ email: 'missing@everlain.local', password: 'wrongpassword' }),
+    });
+    expect(blocked.status).toBe(429);
+  });
 });
