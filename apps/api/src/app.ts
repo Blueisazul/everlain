@@ -1,0 +1,228 @@
+import { Hono, type Context } from 'hono';
+import { cors } from 'hono/cors';
+import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
+import type {
+  Category,
+  DeviceMode,
+  Note,
+  Subcategory,
+  SyncPullRequest,
+  SyncPushRequest,
+} from '@everlain/core';
+import { EverlainAuthService, type AuthServiceOptions } from './auth/authService.js';
+import { createCsrfMiddleware } from './middleware/csrf.js';
+import { createRateLimitMiddleware } from './middleware/rateLimit.js';
+import type { SyncStoreAdapter } from './sync/types.js';
+import { SqliteSyncStore } from './sync/sqliteStore.js';
+
+export const SESSION_COOKIE_NAME = 'everlain_session';
+
+export interface CreateAppOptions {
+  authService?: EverlainAuthService;
+  authOptions?: AuthServiceOptions;
+  syncStore?: SyncStoreAdapter;
+  trustedOrigins?: string[];
+  secureCookies?: boolean;
+  authRateLimitMax?: number;
+}
+
+export function createEverlainApp(options: CreateAppOptions = {}) {
+  const app = new Hono();
+  const auth = options.authService ?? new EverlainAuthService(options.authOptions);
+  const syncStore = options.syncStore ?? new SqliteSyncStore(':memory:');
+  const secureCookies = options.secureCookies ?? process.env.NODE_ENV === 'production';
+  const trustedOrigins = options.trustedOrigins ?? [
+    'http://localhost:5173',
+    'http://127.0.0.1:5173',
+    'http://tauri.localhost',
+    'https://tauri.localhost',
+    'tauri://localhost',
+  ];
+
+  // Strict allow-listed CORS for web/Tauri trusted origins with credentials
+  const allowedOriginSet = new Set(trustedOrigins.map((o) => o.replace(/\/$/, '')));
+  app.use(
+    '/api/*',
+    cors({
+      origin: (origin) => (origin && allowedOriginSet.has(origin.replace(/\/$/, '')) ? origin : ''),
+      credentials: true,
+      allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+      allowHeaders: ['Content-Type'],
+    })
+  );
+
+  // Security headers + strict no-cache for private API responses
+  app.use('/api/*', async (c, next) => {
+    await next();
+    c.header('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    c.header('Pragma', 'no-cache');
+    c.header('X-Content-Type-Options', 'nosniff');
+    c.header('X-Frame-Options', 'DENY');
+    c.header('Referrer-Policy', 'strict-origin-when-cross-origin');
+  });
+
+  // CSRF Origin & Fetch Metadata validation
+  app.use('/api/*', createCsrfMiddleware(trustedOrigins));
+
+  // Strict rate limit for auth endpoints
+  app.use(
+    '/api/auth/login',
+    createRateLimitMiddleware({
+      windowMs: 60_000,
+      max: options.authRateLimitMax ?? 10,
+      keyPrefix: 'auth-login',
+    })
+  );
+  app.use(
+    '/api/auth/register',
+    createRateLimitMiddleware({
+      windowMs: 60_000,
+      max: options.authRateLimitMax ?? 10,
+      keyPrefix: 'auth-register',
+    })
+  );
+
+  // Healthcheck
+  app.get('/api/health', (c) => {
+    return c.json({ status: 'ok', service: 'everlain-api', timestamp: new Date().toISOString() });
+  });
+
+  const applySessionCookie = (c: Context, token: string, deviceMode: DeviceMode) => {
+    setCookie(c, SESSION_COOKIE_NAME, token, {
+      httpOnly: true,
+      secure: secureCookies,
+      sameSite: 'Lax',
+      path: '/',
+      // Public/shared device: session cookie without Max-Age (cleared when browser closes)
+      ...(deviceMode === 'personal' ? { maxAge: 7 * 24 * 60 * 60 } : {}),
+    });
+  };
+
+  // Auth routes
+  app.post('/api/auth/register', async (c) => {
+    try {
+      const body = (await c.req.json()) as {
+        email?: string;
+        password?: string;
+        name?: string;
+        deviceMode?: DeviceMode;
+      };
+      const deviceMode: DeviceMode = body.deviceMode === 'public' ? 'public' : 'personal';
+      const { user, session, token } = auth.register({
+        email: body.email ?? '',
+        password: body.password ?? '',
+        name: body.name ?? '',
+        deviceMode,
+      });
+      applySessionCookie(c, token, deviceMode);
+      return c.json({ authenticated: true, user, session }, 201);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : 'Error al registrar.' }, 400);
+    }
+  });
+
+  app.post('/api/auth/login', async (c) => {
+    try {
+      const body = (await c.req.json()) as {
+        email?: string;
+        password?: string;
+        deviceMode?: DeviceMode;
+      };
+      const deviceMode: DeviceMode = body.deviceMode === 'public' ? 'public' : 'personal';
+      const { user, session, token } = auth.login({
+        email: body.email ?? '',
+        password: body.password ?? '',
+        deviceMode,
+      });
+      applySessionCookie(c, token, deviceMode);
+      return c.json({ authenticated: true, user, session });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : 'Credenciales inválidas.' }, 401);
+    }
+  });
+
+  app.get('/api/auth/me', (c) => {
+    const token = getCookie(c, SESSION_COOKIE_NAME);
+    const verified = auth.verifySession(token);
+    if (!verified) {
+      return c.json({ authenticated: false, user: null, session: null });
+    }
+    return c.json({ authenticated: true, user: verified.user, session: verified.session });
+  });
+
+  app.post('/api/auth/logout', (c) => {
+    const token = getCookie(c, SESSION_COOKIE_NAME);
+    auth.revokeSessionByToken(token);
+    deleteCookie(c, SESSION_COOKIE_NAME, { path: '/' });
+    return c.json({ ok: true });
+  });
+
+  app.get('/api/auth/sessions', (c) => {
+    const token = getCookie(c, SESSION_COOKIE_NAME);
+    const verified = auth.verifySession(token);
+    if (!verified) return c.json({ error: 'No autenticado.' }, 401);
+    return c.json({ sessions: auth.listUserSessions(verified.user.id) });
+  });
+
+  app.delete('/api/auth/sessions/:id', (c) => {
+    const token = getCookie(c, SESSION_COOKIE_NAME);
+    const verified = auth.verifySession(token);
+    if (!verified) return c.json({ error: 'No autenticado.' }, 401);
+    const sessionId = c.req.param('id');
+    const revoked = auth.revokeSessionById(verified.user.id, sessionId);
+    if (sessionId === verified.session.id) {
+      deleteCookie(c, SESSION_COOKIE_NAME, { path: '/' });
+    }
+    return c.json({ ok: revoked });
+  });
+
+  app.post('/api/auth/sessions/revoke-all', (c) => {
+    const token = getCookie(c, SESSION_COOKIE_NAME);
+    const verified = auth.verifySession(token);
+    if (!verified) return c.json({ error: 'No autenticado.' }, 401);
+    auth.revokeAllSessions(verified.user.id);
+    deleteCookie(c, SESSION_COOKIE_NAME, { path: '/' });
+    return c.json({ ok: true });
+  });
+
+  // Sync Gateway routes (strictly authorized per authenticated user)
+  app.post('/api/sync/pull', async (c) => {
+    const token = getCookie(c, SESSION_COOKIE_NAME);
+    const verified = auth.verifySession(token);
+    if (!verified) return c.json({ error: 'No autenticado.' }, 401);
+
+    const body = (await c.req.json()) as SyncPullRequest;
+    const limit = body.limit ?? 200;
+    const ownerId = verified.user.id;
+
+    const [categories, subcategories, notes] = await Promise.all([
+      syncStore.pull(ownerId, 'categories', body.checkpoints?.categories ?? 0, limit),
+      syncStore.pull(ownerId, 'subcategories', body.checkpoints?.subcategories ?? 0, limit),
+      syncStore.pull(ownerId, 'notes', body.checkpoints?.notes ?? 0, limit),
+    ]);
+
+    return c.json({
+      categories: categories as { documents: Category[]; checkpoint: number; hasMore: boolean },
+      subcategories: subcategories as { documents: Subcategory[]; checkpoint: number; hasMore: boolean },
+      notes: notes as { documents: Note[]; checkpoint: number; hasMore: boolean },
+      serverTime: new Date().toISOString(),
+    });
+  });
+
+  app.post('/api/sync/push', async (c) => {
+    const token = getCookie(c, SESSION_COOKIE_NAME);
+    const verified = auth.verifySession(token);
+    if (!verified) return c.json({ error: 'No autenticado.' }, 401);
+
+    const body = (await c.req.json()) as SyncPushRequest;
+    const mutations = Array.isArray(body.mutations) ? body.mutations : [];
+    const results = await syncStore.push(verified.user.id, mutations);
+
+    return c.json({
+      results,
+      serverTime: new Date().toISOString(),
+    });
+  });
+
+  return { app, auth, syncStore };
+}
