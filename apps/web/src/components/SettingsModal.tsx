@@ -28,6 +28,7 @@ import { EVERLAIN_APP_VERSION, type DeviceMode, type ViewMode } from '@everlain/
 import type { AuthUser } from '../auth/authClient';
 import type { SyncStatusSnapshot } from '../sync/syncEngine';
 import { isStaticGitHubPagesHost } from '../config/apiBaseUrl';
+import { EVERLAIN_BUILD_INFO } from '../config/buildInfo';
 import { EverlainLogo } from './EverlainLogo';
 
 export type SettingsTabId =
@@ -697,8 +698,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
 
                 <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-xs leading-relaxed text-amber-900 dark:border-amber-900 dark:bg-amber-950/50 dark:text-amber-200">
-                  <strong>Estado de distribución:</strong> Mientras no se publique una GitHub Release oficial autorizada por el propietario, los instaladores firmados por CI se distribuyen mediante el artefacto{' '}
-                  <code>{DESKTOP_INSTALLER_INFO.artifactName}</code> de GitHub Actions (retención de 90 días; requiere iniciar sesión en GitHub para descargar el ZIP).
+                  <strong>Estado de distribución:</strong> Mientras no se publique una GitHub Release oficial autorizada por el propietario, los instaladores generados por CI se distribuyen mediante el artefacto{' '}
+                  <code>{DESKTOP_INSTALLER_INFO.artifactName}</code> de GitHub Actions (retención de 30 días; requiere iniciar sesión en GitHub para descargar el ZIP). Si tu instalación de escritorio muestra un commit anterior al web, descarga el artefacto más reciente de <code>main</code> para mantener paridad completa; tus notas locales en Windows se conservan al actualizar.
                 </div>
 
                 <div className="space-y-2.5">
@@ -785,7 +786,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <div className="divide-y divide-slate-200 rounded-lg border border-slate-200 text-xs dark:divide-slate-800 dark:border-slate-800">
                   <div className="flex justify-between px-3.5 py-2.5">
                     <span className="text-slate-500">Versión instalada</span>
-                    <span className="font-mono font-semibold">v{EVERLAIN_APP_VERSION}</span>
+                    <span className="font-mono font-semibold">
+                      v{EVERLAIN_BUILD_INFO.version} ({EVERLAIN_BUILD_INFO.commit})
+                    </span>
+                  </div>
+                  <div className="flex justify-between px-3.5 py-2.5">
+                    <span className="text-slate-500">Fecha de compilación</span>
+                    <span className="font-mono text-slate-700 dark:text-slate-300">
+                      {EVERLAIN_BUILD_INFO.builtAt}
+                    </span>
                   </div>
                   <div className="flex justify-between px-3.5 py-2.5">
                     <span className="text-slate-500">Entorno de ejecución</span>

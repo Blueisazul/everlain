@@ -17,7 +17,8 @@ export function runBootstrapFromEnv(env: NodeJS.ProcessEnv = process.env): {
   dbPath: string;
   mustChangePassword: boolean;
 } {
-  const dbPath = resolve(env.EVERLAIN_AUTH_DB_PATH || './data/everlain-auth.sqlite');
+  const dataDir = resolve(env.EVERLAIN_DATA_DIR || './data');
+  const dbPath = resolve(env.EVERLAIN_AUTH_DB_PATH || resolve(dataDir, 'everlain-auth.db'));
   const identifier = (env.EVERLAIN_BOOTSTRAP_USER || 'Santi').trim();
   const name = (env.EVERLAIN_BOOTSTRAP_NAME || identifier).trim();
   const password = env.EVERLAIN_BOOTSTRAP_PASSWORD || '';

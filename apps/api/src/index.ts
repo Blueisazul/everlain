@@ -10,7 +10,7 @@ const hostname = process.env.HOST ?? '127.0.0.1';
 const dataDir = resolve(process.env.EVERLAIN_DATA_DIR ?? './data');
 mkdirSync(dataDir, { recursive: true });
 
-const authDbPath = resolve(dataDir, 'everlain-auth.db');
+const authDbPath = resolve(process.env.EVERLAIN_AUTH_DB_PATH ?? resolve(dataDir, 'everlain-auth.db'));
 mkdirSync(dirname(authDbPath), { recursive: true });
 
 const syncBackend = process.env.EVERLAIN_SYNC_BACKEND ?? 'sqlite';
