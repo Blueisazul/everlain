@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 jobs:
   verify:
@@ -20,9 +21,13 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+      - name: Verify GitHub Pages subpath build (/everlain/)
+        env:
+          VITE_BASE_PATH: /everlain/
+        run: npm run build --workspace=@everlain/web
 
   couchdb-integration:
-    name: Live Apache CouchDB 3.4 Health Check
+    name: Live Apache CouchDB 3.4 Multi-Instance Sync
     runs-on: ubuntu-latest
     services:
       couchdb:
@@ -44,7 +49,7 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - name: Verify live CouchDB 3.4 adapter sync
+      - name: Verify live CouchDB 3.4 _up and multi-instance sync suite
         env:
           COUCHDB_URL: http://127.0.0.1:5984
           COUCHDB_USER: everlain_ci
@@ -56,3 +61,42 @@ jobs:
             console.log('CouchDB 3.4 _up:', await res.text());
           "
           npm run test --workspace=@everlain/api
+
+  windows-desktop-installers:
+    name: Windows Desktop Installers (MSI + NSIS)
+    runs-on: windows-latest
+    needs: [verify]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/web/src-tauri -> target
+      - run: npm ci
+      - name: Build Tauri 2 Windows installers (MSI + NSIS)
+        run: npm run tauri --workspace=@everlain/web -- build
+      - name: Generate SHA256SUMS for Windows installers
+        shell: pwsh
+        run: |
+          $outDir = "dist-installers"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          $files = Get-Item "apps/web/src-tauri/target/release/bundle/msi/*.msi","apps/web/src-tauri/target/release/bundle/nsis/*.exe"
+          $lines = @()
+          foreach ($f in $files) {
+            Copy-Item $f.FullName -Destination $outDir
+            $hash = (Get-FileHash $f.FullName -Algorithm SHA256).Hash
+            $lines += "$hash  $($f.Name)"
+          }
+          $lines | Out-File -FilePath "$outDir/SHA256SUMS.txt" -Encoding utf8
+          Get-Content "$outDir/SHA256SUMS.txt"
+      - name: Upload Windows installers artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: everlain-windows-installers
+          path: dist-installers/
+          retention-days: 30
+          if-no-files-found: error
