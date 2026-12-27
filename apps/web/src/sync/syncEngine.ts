@@ -1,0 +1,244 @@
+import type {
+  DeviceMode,
+  SyncEntityType,
+  SyncPullResponse,
+  SyncPushItem,
+  SyncPushResponse,
+} from '@everlain/core';
+import type { EverlainRepository } from '../db/repository';
+
+export type SyncState = 'idle' | 'syncing' | 'offline' | 'error' | 'conflicts';
+
+export interface SyncStatusSnapshot {
+  state: SyncState;
+  lastSyncedAt: string | null;
+  pendingCount: number;
+  conflictCount: number;
+  lastError: string | null;
+}
+
+export interface SyncTransport {
+  pull(checkpoints: Partial<Record<SyncEntityType, number>>): Promise<SyncPullResponse>;
+  push(mutations: SyncPushItem[]): Promise<SyncPushResponse>;
+}
+
+export class HttpSyncTransport implements SyncTransport {
+  constructor(private readonly baseUrl = '') {}
+
+  async pull(checkpoints: Partial<Record<SyncEntityType, number>>): Promise<SyncPullResponse> {
+    const res = await fetch(`${this.baseUrl}/api/sync/pull`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ checkpoints, limit: 200 }),
+    });
+    if (!res.ok) {
+      throw new Error(`Error al descargar cambios (${res.status})`);
+    }
+    return (await res.json()) as SyncPullResponse;
+  }
+
+  async push(mutations: SyncPushItem[]): Promise<SyncPushResponse> {
+    const res = await fetch(`${this.baseUrl}/api/sync/push`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mutations }),
+    });
+    if (!res.ok) {
+      throw new Error(`Error al enviar cambios (${res.status})`);
+    }
+    return (await res.json()) as SyncPushResponse;
+  }
+}
+
+const CHECKPOINT_STORAGE_KEY = 'everlain_sync_checkpoints_v1';
+
+export class EverlainSyncEngine {
+  private checkpoints: Record<SyncEntityType, number> = {
+    categories: 0,
+    subcategories: 0,
+    notes: 0,
+  };
+  private syncing = false;
+  private retryDelayMs = 1000;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private listeners = new Set<(status: SyncStatusSnapshot) => void>();
+  private lastSyncedAt: string | null = null;
+  private lastError: string | null = null;
+
+  constructor(
+    private readonly repo: EverlainRepository,
+    private readonly transport: SyncTransport,
+    private readonly deviceMode: DeviceMode
+  ) {
+    if (deviceMode === 'personal' && typeof localStorage !== 'undefined') {
+      try {
+        const saved = localStorage.getItem(CHECKPOINT_STORAGE_KEY);
+        if (saved) {
+          this.checkpoints = { ...this.checkpoints, ...(JSON.parse(saved) as Record<SyncEntityType, number>) };
+        }
+      } catch {
+        // ignore corrupted local checkpoints
+      }
+    }
+  }
+
+  subscribe(listener: (status: SyncStatusSnapshot) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  private saveCheckpoints(): void {
+    if (this.deviceMode === 'personal' && typeof localStorage !== 'undefined') {
+      try {
+        localStorage.setItem(CHECKPOINT_STORAGE_KEY, JSON.stringify(this.checkpoints));
+      } catch {
+        // ignore quota errors
+      }
+    }
+  }
+
+  private async emitStatus(state: SyncState): Promise<void> {
+    const [pending, conflicts] = await Promise.all([
+      this.repo.listPendingMutations(),
+      this.repo.listConflicts(),
+    ]);
+    const snapshot: SyncStatusSnapshot = {
+      state: conflicts.length > 0 && state === 'idle' ? 'conflicts' : state,
+      lastSyncedAt: this.lastSyncedAt,
+      pendingCount: pending.length,
+      conflictCount: conflicts.length,
+      lastError: this.lastError,
+    };
+    for (const listener of this.listeners) {
+      listener(snapshot);
+    }
+  }
+
+  async syncOnce(): Promise<SyncStatusSnapshot> {
+    if (this.syncing) {
+      return {
+        state: 'syncing',
+        lastSyncedAt: this.lastSyncedAt,
+        pendingCount: (await this.repo.listPendingMutations()).length,
+        conflictCount: (await this.repo.listConflicts()).length,
+        lastError: this.lastError,
+      };
+    }
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      await this.emitStatus('offline');
+      return {
+        state: 'offline',
+        lastSyncedAt: this.lastSyncedAt,
+        pendingCount: (await this.repo.listPendingMutations()).length,
+        conflictCount: (await this.repo.listConflicts()).length,
+        lastError: null,
+      };
+    }
+
+    this.syncing = true;
+    this.lastError = null;
+    await this.emitStatus('syncing');
+
+    try {
+      // 1. Push local pending mutations
+      const pending = await this.repo.listPendingMutations();
+      if (pending.length > 0) {
+        const pushRes = await this.transport.push(
+          pending.map((m) => ({
+            clientMutationId: m.clientMutationId,
+            entityType: m.entityType,
+            doc: m.doc,
+            assumedMasterRevision: m.assumedMasterRevision,
+          }))
+        );
+
+        for (const result of pushRes.results) {
+          if (result.status === 'accepted') {
+            await this.repo.applyAcceptedServerDoc(result.entityType, result.serverDoc);
+          } else if (result.status === 'conflict') {
+            const match = pending.find((p) => p.clientMutationId === result.clientMutationId);
+            if (match) {
+              await this.repo.recordConflict(
+                result.entityType,
+                result.entityId,
+                match.doc,
+                result.serverDoc
+              );
+            }
+          }
+        }
+      }
+
+      // 2. Pull remote changes since last checkpoints
+      let keepPulling = true;
+      let rounds = 0;
+      while (keepPulling && rounds < 20) {
+        rounds += 1;
+        const pullRes = await this.transport.pull(this.checkpoints);
+        const collections: SyncEntityType[] = ['categories', 'subcategories', 'notes'];
+        let anyMore = false;
+
+        for (const col of collections) {
+          const batch = pullRes[col];
+          for (const remoteDoc of batch.documents) {
+            await this.repo.applyRemoteDocument(col, remoteDoc);
+          }
+          if (batch.checkpoint > this.checkpoints[col]) {
+            this.checkpoints[col] = batch.checkpoint;
+          }
+          if (batch.hasMore) anyMore = true;
+        }
+
+        this.saveCheckpoints();
+        keepPulling = anyMore;
+      }
+
+      this.retryDelayMs = 1000;
+      this.lastSyncedAt = new Date().toISOString();
+      this.syncing = false;
+      const conflicts = await this.repo.listConflicts();
+      const finalState: SyncState = conflicts.length > 0 ? 'conflicts' : 'idle';
+      await this.emitStatus(finalState);
+      return {
+        state: finalState,
+        lastSyncedAt: this.lastSyncedAt,
+        pendingCount: (await this.repo.listPendingMutations()).length,
+        conflictCount: conflicts.length,
+        lastError: null,
+      };
+    } catch (err) {
+      this.syncing = false;
+      this.lastError = err instanceof Error ? err.message : String(err);
+      await this.emitStatus('error');
+      this.scheduleRetry();
+      return {
+        state: 'error',
+        lastSyncedAt: this.lastSyncedAt,
+        pendingCount: (await this.repo.listPendingMutations()).length,
+        conflictCount: (await this.repo.listConflicts()).length,
+        lastError: this.lastError,
+      };
+    }
+  }
+
+  private scheduleRetry(): void {
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    const jitter = Math.floor(Math.random() * 400);
+    const delay = Math.min(this.retryDelayMs + jitter, 30_000);
+    this.retryDelayMs = Math.min(this.retryDelayMs * 2, 30_000);
+    this.retryTimer = setTimeout(() => {
+      void this.syncOnce();
+    }, delay);
+  }
+
+  dispose(): void {
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+    }
+    this.listeners.clear();
+  }
+}
