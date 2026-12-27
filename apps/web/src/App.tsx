@@ -1,10 +1,19 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Check,
+  CheckSquare,
+  ChevronDown,
+  ChevronRight,
   Cloud,
   CloudOff,
+  Copy,
+  CopyCheck,
   Download,
   Edit3,
+  FolderInput,
+  HardDrive,
+  Layers,
   LayoutGrid,
   List,
   Lock,
@@ -12,9 +21,12 @@ import {
   Moon,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Sparkles,
+  Square,
   Sun,
+  Trash2,
   Upload,
   User,
 } from 'lucide-react';
@@ -23,10 +35,11 @@ import {
   EverlainSearchIndex,
   formatCommentDisplay,
   getSubcategoriesForCategory,
-  parseBackupBundle,
   resolveNoteRepresentation,
+  type BackupRestoreMode,
   type Category,
   type DeviceMode,
+  type EverlainBackup,
   type Note,
   type Subcategory,
   type SyncConflict,
@@ -49,10 +62,16 @@ import { ImporterModal } from './components/ImporterModal';
 import { ConflictModal } from './components/ConflictModal';
 import { AuthModal } from './components/AuthModal';
 import { LockScreen, type StoredPinRecord } from './components/LockScreen';
+import { ConfirmDialog, type ConfirmDialogState } from './components/ConfirmDialog';
+import { TrashModal } from './components/TrashModal';
+import { BackupRestoreModal } from './components/BackupRestoreModal';
+import { DuplicatesModal } from './components/DuplicatesModal';
 
 const INACTIVITY_LOCK_MS = 15 * 60 * 1000;
 const PIN_STORAGE_KEY = 'everlain_lock_pin_v1';
 const THEME_STORAGE_KEY = 'everlain_theme_v1';
+
+type SortOrderMode = 'manual' | 'alpha' | 'recent';
 
 function readStoredPin(): StoredPinRecord | null {
   if (typeof localStorage === 'undefined') return null;
@@ -66,6 +85,18 @@ function readStoredPin(): StoredPinRecord | null {
   }
 }
 
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 export function App() {
   const [deviceMode, setDeviceMode] = useState<DeviceMode>('personal');
   const [darkMode, setDarkMode] = useState(() => {
@@ -73,11 +104,19 @@ export function App() {
     return localStorage.getItem(THEME_STORAGE_KEY) === 'dark';
   });
   const [viewMode, setViewMode] = useState<ViewMode>('auto');
+  const [groupedView, setGroupedView] = useState(true);
+  const [sortMode, setSortMode] = useState<SortOrderMode>('manual');
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [categories, setCategories] = useState<Category[]>([]);
   const [subcategories, setSubcategories] = useState<Subcategory[]>([]);
   const [notes, setNotes] = useState<Note[]>([]);
+  const [trash, setTrash] = useState<{
+    categories: Category[];
+    subcategories: Subcategory[];
+    notes: Note[];
+  }>({ categories: [], subcategories: [], notes: [] });
   const [conflicts, setConflicts] = useState<SyncConflict[]>([]);
 
   const [selectedCategoryId, setSelectedCategoryId] = useState<string | null>(null);
@@ -89,12 +128,32 @@ export function App() {
   const [quickContent, setQuickContent] = useState('');
   const [quickComment, setQuickComment] = useState('');
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
+  const [undoAction, setUndoAction] = useState<{ label: string; run: () => Promise<void> } | null>(
+    null
+  );
+  const [savedIndicator, setSavedIndicator] = useState<string | null>(null);
 
+  // UX-03 Multi-select & Context Menu
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedNoteIds, setSelectedNoteIds] = useState<Set<string>>(new Set());
+  const [moveTargetSubId, setMoveTargetSubId] = useState('');
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    note: Note;
+  } | null>(null);
+
+  // Modals
   const [editingNote, setEditingNote] = useState<Note | null>(null);
   const [collectionEditorOpen, setCollectionEditorOpen] = useState(false);
   const [importerOpen, setImporterOpen] = useState(false);
   const [conflictsOpen, setConflictsOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [trashOpen, setTrashOpen] = useState(false);
+  const [backupModalOpen, setBackupModalOpen] = useState(false);
+  const [duplicatesOpen, setDuplicatesOpen] = useState(false);
+  const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
+
   const [locked, setLocked] = useState(false);
   const [pinRecord, setPinRecord] = useState<StoredPinRecord | null>(() => readStoredPin());
 
@@ -118,19 +177,25 @@ export function App() {
   const authClient = useMemo(() => new EverlainAuthClient(apiBaseUrl), [apiBaseUrl]);
   const globalSearchRef = useRef<HTMLInputElement | null>(null);
 
+  const markSaved = useCallback(() => {
+    setSavedIndicator('Guardado localmente');
+  }, []);
+
   const refreshData = useCallback(async () => {
     const repo = repoRef.current;
     if (!repo) return;
-    const [cats, subs, allNotes, openConflicts, pending] = await Promise.all([
+    const [cats, subs, allNotes, trashItems, openConflicts, pending] = await Promise.all([
       repo.listCategories(),
       repo.listSubcategories(),
       repo.listNotes(),
+      repo.listTrash(),
       repo.listConflicts(),
       repo.listPendingMutations(),
     ]);
     setCategories(cats);
     setSubcategories(subs);
     setNotes(allNotes);
+    setTrash(trashItems);
     setConflicts(openConflicts);
     setSyncStatus((prev) => ({
       ...prev,
@@ -176,7 +241,6 @@ export function App() {
       dbRef.current = db;
       repoRef.current = repo;
 
-      // Seed initial hierarchy only if DB is brand new & empty
       const existingCats = await repo.listCategories();
       if (existingCats.length === 0) {
         const cat = await repo.createCategory('General');
@@ -234,6 +298,13 @@ export function App() {
     [deviceMode]
   );
 
+  // Close context menu on outside click / Escape
+  useEffect(() => {
+    const close = () => setContextMenu(null);
+    window.addEventListener('click', close);
+    return () => window.removeEventListener('click', close);
+  }, []);
+
   // Online / Offline listeners + auto sync on reconnect
   useEffect(() => {
     const onOnline = () => {
@@ -252,18 +323,6 @@ export function App() {
     };
   }, [user]);
 
-  // Keyboard shortcut Ctrl+K for global search
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        globalSearchRef.current?.focus();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
-
   // Automatic inactivity lock
   useEffect(() => {
     let timer = setTimeout(() => setLocked(true), INACTIVITY_LOCK_MS);
@@ -280,14 +339,12 @@ export function App() {
     };
   }, []);
 
-  // Rebuild MiniSearch synchronously when notes change so search results never lag a render
   const indexedSearch = useMemo(() => {
     const idx = new EverlainSearchIndex();
     idx.rebuild(notes);
     return idx;
   }, [notes]);
 
-  // Available subcategories coupled to selected category
   const availableSubcategories = useMemo(
     () => getSubcategoriesForCategory(subcategories, selectedCategoryId),
     [subcategories, selectedCategoryId]
@@ -298,14 +355,50 @@ export function App() {
     [subcategories, selectedSubcategoryId]
   );
 
-  // Filtered + searched notes (global + contextual)
   const visibleNotes = useMemo(() => {
     const combinedQuery = [globalQuery.trim(), contextQuery.trim()].filter(Boolean).join(' ');
-    return indexedSearch.search(combinedQuery, {
+    const list = indexedSearch.search(combinedQuery, {
       categoryId: selectedCategoryId,
       subcategoryId: selectedSubcategoryId,
     });
-  }, [indexedSearch, globalQuery, contextQuery, selectedCategoryId, selectedSubcategoryId]);
+    if (sortMode === 'alpha') {
+      return [...list].sort((a, b) => a.content.localeCompare(b.content));
+    }
+    if (sortMode === 'recent') {
+      return [...list].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    }
+    return [...list].sort((a, b) => a.sortOrder - b.sortOrder || a.createdAt.localeCompare(b.createdAt));
+  }, [indexedSearch, globalQuery, contextQuery, selectedCategoryId, selectedSubcategoryId, sortMode]);
+
+  // Keyboard shortcuts: Ctrl+K (search) and Ctrl+C / Cmd+C (copy selected notes)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        globalSearchRef.current?.focus();
+      }
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        e.key.toLowerCase() === 'c' &&
+        selectedNoteIds.size > 0 &&
+        !(document.activeElement instanceof HTMLInputElement) &&
+        !(document.activeElement instanceof HTMLTextAreaElement)
+      ) {
+        const selected = visibleNotes.filter((n) => selectedNoteIds.has(n.id));
+        if (selected.length > 0) {
+          e.preventDefault();
+          const joined = selected
+            .map((n) => (n.comment ? `${n.content} (${n.comment})` : n.content))
+            .join('\n');
+          void copyTextToClipboard(joined).then(() => {
+            setStatusBanner(`Copiadas ${selected.length} notas al portapapeles.`);
+          });
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedNoteIds, visibleNotes]);
 
   const categoryNameById = useMemo(
     () => new Map(categories.map((c) => [c.id, c.name])),
@@ -316,6 +409,31 @@ export function App() {
     [subcategories]
   );
 
+  // UX-04 Subcategory grouping when viewing a category or all notes
+  const groupedNoteSections = useMemo(() => {
+    const map = new Map<string, { id: string; title: string; notes: Note[] }>();
+    for (const note of visibleNotes) {
+      const subName = subcategoryNameById.get(note.subcategoryId);
+      const groupId = subName ? note.subcategoryId : '__unassigned__';
+      const title = subName ?? 'Sin subcategoría';
+      const existing = map.get(groupId);
+      if (existing) {
+        existing.notes.push(note);
+      } else {
+        map.set(groupId, { id: groupId, title, notes: [note] });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => {
+      if (a.id === '__unassigned__') return 1;
+      if (b.id === '__unassigned__') return -1;
+      return a.title.localeCompare(b.title);
+    });
+  }, [visibleNotes, subcategoryNameById]);
+
+  const showGroupedLayout = groupedView && !selectedSubcategoryId && groupedNoteSections.length > 0;
+
+  const trashCount = trash.categories.length + trash.subcategories.length + trash.notes.length;
+
   const triggerSyncIfAuthenticated = useCallback(() => {
     if (user && isOnline) {
       void syncRef.current?.syncOnce();
@@ -325,6 +443,7 @@ export function App() {
   // Hierarchy selection coupling
   const handleSelectCategory = (catId: string | null) => {
     setSelectedCategoryId(catId);
+    setSelectedNoteIds(new Set());
     if (!catId) {
       setSelectedSubcategoryId(null);
       setCollectionEditorOpen(false);
@@ -338,6 +457,7 @@ export function App() {
   };
 
   const handleSelectSubcategory = (catId: string, subId: string | null) => {
+    setSelectedNoteIds(new Set());
     if (subId) {
       const sub = subcategories.find((s) => s.id === subId);
       setSelectedCategoryId(sub?.categoryId ?? catId);
@@ -368,8 +488,195 @@ export function App() {
     setQuickContent('');
     setQuickComment('');
     setStatusBanner(null);
+    markSaved();
     await refreshData();
     triggerSyncIfAuthenticated();
+  };
+
+  // UX-01 Confirmed deletion handlers with Undo & Trash
+  const requestDeleteNote = (note: Note) => {
+    setConfirmDialog({
+      title: 'Enviar nota a la papelera',
+      message: `¿Deseas eliminar la nota "${note.content.slice(0, 80)}"?`,
+      consequence: 'La nota se moverá a la papelera y podrás restaurarla o deshacer esta acción.',
+      confirmLabel: 'Enviar a papelera',
+      onConfirm: async () => {
+        await repoRef.current?.deleteNote(note.id);
+        setSelectedNoteIds((prev) => {
+          const next = new Set(prev);
+          next.delete(note.id);
+          return next;
+        });
+        markSaved();
+        await refreshData();
+        setStatusBanner('Nota enviada a la papelera.');
+        setUndoAction({
+          label: 'Deshacer eliminación',
+          run: async () => {
+            await repoRef.current?.restoreNote(note.id);
+            await refreshData();
+            setStatusBanner('Nota restaurada.');
+            setUndoAction(null);
+          },
+        });
+        triggerSyncIfAuthenticated();
+      },
+    });
+  };
+
+  const requestDeleteCategory = async (catId: string) => {
+    const repo = repoRef.current;
+    if (!repo) return;
+    const cat = categories.find((c) => c.id === catId);
+    const impact = await repo.getDeleteImpact('category', catId);
+    setConfirmDialog({
+      title: `Eliminar categoría "${cat?.name ?? ''}"`,
+      message: 'Esta acción enviará la categoría y todo su contenido a la papelera.',
+      consequence: `Impacto: ${impact.subcategoriesAffected} subcategoría(s) y ${impact.notesAffected} nota(s) serán movidas a la papelera.`,
+      confirmLabel: 'Eliminar categoría',
+      onConfirm: async () => {
+        await repo.deleteCategory(catId);
+        if (selectedCategoryId === catId) {
+          setSelectedCategoryId(null);
+          setSelectedSubcategoryId(null);
+        }
+        markSaved();
+        await refreshData();
+        setStatusBanner('Categoría movida a la papelera.');
+        setUndoAction({
+          label: 'Deshacer eliminación',
+          run: async () => {
+            await repo.restoreCategory(catId, true);
+            await refreshData();
+            setStatusBanner('Categoría y contenido restaurados.');
+            setUndoAction(null);
+          },
+        });
+        triggerSyncIfAuthenticated();
+      },
+    });
+  };
+
+  const requestDeleteSubcategory = async (subId: string) => {
+    const repo = repoRef.current;
+    if (!repo) return;
+    const sub = subcategories.find((s) => s.id === subId);
+    const impact = await repo.getDeleteImpact('subcategory', subId);
+    setConfirmDialog({
+      title: `Eliminar subcategoría "${sub?.name ?? ''}"`,
+      message: 'Esta acción enviará la subcategoría y sus notas a la papelera.',
+      consequence: `Impacto: ${impact.notesAffected} nota(s) serán movidas a la papelera.`,
+      confirmLabel: 'Eliminar subcategoría',
+      onConfirm: async () => {
+        await repo.deleteSubcategory(subId);
+        if (selectedSubcategoryId === subId) {
+          setSelectedSubcategoryId(null);
+        }
+        markSaved();
+        await refreshData();
+        setStatusBanner('Subcategoría movida a la papelera.');
+        setUndoAction({
+          label: 'Deshacer eliminación',
+          run: async () => {
+            await repo.restoreSubcategory(subId, true);
+            await refreshData();
+            setStatusBanner('Subcategoría y notas restauradas.');
+            setUndoAction(null);
+          },
+        });
+        triggerSyncIfAuthenticated();
+      },
+    });
+  };
+
+  const handleCopySingleNote = async (note: Note) => {
+    const text = note.comment ? `${note.content} (${note.comment})` : note.content;
+    await copyTextToClipboard(text);
+    setStatusBanner('Nota copiada al portapapeles.');
+  };
+
+  const toggleNoteSelection = (noteId: string) => {
+    setSelectedNoteIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(noteId)) next.delete(noteId);
+      else next.add(noteId);
+      return next;
+    });
+  };
+
+  const handleBulkCopy = async () => {
+    const selected = visibleNotes.filter((n) => selectedNoteIds.has(n.id));
+    if (selected.length === 0) return;
+    const text = selected
+      .map((n) => (n.comment ? `${n.content} (${n.comment})` : n.content))
+      .join('\n');
+    await copyTextToClipboard(text);
+    setStatusBanner(`Copiadas ${selected.length} notas seleccionadas.`);
+  };
+
+  const handleBulkExport = () => {
+    const selected = visibleNotes.filter((n) => selectedNoteIds.has(n.id));
+    if (selected.length === 0) return;
+    const selectedSubIds = new Set(selected.map((n) => n.subcategoryId));
+    const selectedCatIds = new Set(selected.map((n) => n.categoryId));
+    const bundle = createBackupBundle({
+      categories: categories.filter((c) => selectedCatIds.has(c.id)),
+      subcategories: subcategories.filter((s) => selectedSubIds.has(s.id)),
+      notes: selected,
+    });
+    const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `everlain-seleccion-${selected.length}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setStatusBanner(`Exportadas ${selected.length} notas seleccionadas con su estructura.`);
+  };
+
+  const handleBulkMove = async () => {
+    if (!moveTargetSubId || selectedNoteIds.size === 0 || !repoRef.current) return;
+    const ids = Array.from(selectedNoteIds);
+    await repoRef.current.moveNotes(ids, moveTargetSubId);
+    setSelectedNoteIds(new Set());
+    markSaved();
+    await refreshData();
+    setStatusBanner(`Movidas ${ids.length} notas.`);
+    triggerSyncIfAuthenticated();
+  };
+
+  const requestBulkDelete = () => {
+    const ids = Array.from(selectedNoteIds);
+    if (ids.length === 0) return;
+    setConfirmDialog({
+      title: `Eliminar ${ids.length} notas seleccionadas`,
+      message: `¿Confirmas enviar ${ids.length} notas seleccionadas a la papelera?`,
+      consequence: 'Todas las notas seleccionadas podrán restaurarse desde la papelera o mediante Deshacer.',
+      confirmLabel: `Eliminar ${ids.length} notas`,
+      onConfirm: async () => {
+        const repo = repoRef.current;
+        if (!repo) return;
+        for (const id of ids) {
+          await repo.deleteNote(id);
+        }
+        setSelectedNoteIds(new Set());
+        markSaved();
+        await refreshData();
+        setStatusBanner(`${ids.length} notas enviadas a la papelera.`);
+        setUndoAction({
+          label: 'Deshacer eliminación masiva',
+          run: async () => {
+            for (const id of ids) {
+              await repo.restoreNote(id);
+            }
+            await refreshData();
+            setStatusBanner(`${ids.length} notas restauradas.`);
+            setUndoAction(null);
+          },
+        });
+        triggerSyncIfAuthenticated();
+      },
+    });
   };
 
   const handleExportBackup = () => {
@@ -381,23 +688,22 @@ export function App() {
     a.download = `everlain-backup-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    setStatusBanner('Respaldo JSON exportado correctamente.');
+    setStatusBanner(
+      `Respaldo estructural v2 exportado (${bundle.manifest.counts.categories} cat, ${bundle.manifest.counts.subcategories} sub, ${bundle.manifest.counts.notes} notas).`
+    );
   };
 
-  const handleRestoreBackupFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+  const handleRestoreBackup = async (
+    backup: EverlainBackup,
+    options: { mode: BackupRestoreMode; confirmReplace: boolean }
+  ) => {
     const repo = repoRef.current;
-    if (!file || !repo) return;
-    const text = await file.text();
-    const parsed = parseBackupBundle(text);
-    if (!parsed.backup) {
-      setStatusBanner(parsed.errors.join(' '));
-      return;
-    }
-    await repo.restoreBackup(parsed.backup);
+    if (!repo) return;
+    const summary = await repo.restoreBackup(backup, options);
+    markSaved();
     await refreshData();
     setStatusBanner(
-      `Respaldo restaurado: ${parsed.backup.categories.length} categorías, ${parsed.backup.notes.length} notas.`
+      `Respaldo aplicado: +${summary.addedCategories} categorías, +${summary.addedSubcategories} subcategorías, +${summary.addedNotes} notas (${summary.skippedExisting} omitidos).`
     );
     triggerSyncIfAuthenticated();
   };
@@ -409,7 +715,6 @@ export function App() {
     setUser(nextUser);
     setCurrentSessionId(nextSessionId);
     if (!nextUser && deviceMode === 'public' && dbRef.current) {
-      // Public mode logout / self-revocation: wipe ephemeral RAM DB, rebind syncRef, clear UI state
       syncRef.current?.dispose();
       await destroyEverlainDatabase(dbRef.current);
       dbRef.current = null;
@@ -420,6 +725,7 @@ export function App() {
       setContextQuery('');
       setEditingNote(null);
       setCollectionEditorOpen(false);
+      setSelectedNoteIds(new Set());
 
       const freshDb = await openEverlainDatabase({ deviceMode: 'public' });
       const freshRepo = new EverlainRepository(freshDb, 'local');
@@ -445,6 +751,140 @@ export function App() {
     }
   };
 
+  const renderNoteCollection = (list: Note[]) => {
+    const tagNotes = list.filter((n) => resolveNoteRepresentation(n, viewMode) === 'tag');
+    const rowNotes = list.filter((n) => resolveNoteRepresentation(n, viewMode) === 'row');
+
+    return (
+      <div className="space-y-2.5">
+        {tagNotes.length > 0 && (
+          <div className="flex flex-wrap gap-1.5">
+            {tagNotes.map((note) => {
+              const commentDisplay = formatCommentDisplay(note.comment);
+              const isSelected = selectedNoteIds.has(note.id);
+              return (
+                <div
+                  key={note.id}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setContextMenu({ x: e.clientX, y: e.clientY, note });
+                  }}
+                  className={`group inline-flex max-w-full items-center gap-1 rounded-md border px-2 py-1 text-xs shadow-2xs transition ${
+                    isSelected
+                      ? 'border-emerald-500 bg-emerald-50 dark:border-emerald-500 dark:bg-emerald-950/60'
+                      : 'border-slate-200 bg-white hover:border-emerald-400 hover:bg-emerald-50/40 dark:border-slate-800 dark:bg-slate-900 dark:hover:border-emerald-700'
+                  }`}
+                >
+                  {selectionMode && (
+                    <button
+                      type="button"
+                      aria-label={`Seleccionar nota ${note.content}`}
+                      onClick={() => toggleNoteSelection(note.id)}
+                      className="text-emerald-600"
+                    >
+                      {isSelected ? <CheckSquare className="h-3.5 w-3.5" /> : <Square className="h-3.5 w-3.5 text-slate-400" />}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      selectionMode ? toggleNoteSelection(note.id) : setEditingNote(note)
+                    }
+                    className="inline-flex items-baseline gap-1.5 text-left"
+                  >
+                    <span className="font-mono whitespace-pre-wrap text-slate-900 dark:text-slate-100">
+                      {note.content}
+                    </span>
+                    {commentDisplay && (
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {commentDisplay}
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    title="Copiar nota"
+                    aria-label={`Copiar nota ${note.content}`}
+                    onClick={() => void handleCopySingleNote(note)}
+                    className="ml-0.5 hidden rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 group-hover:inline-flex group-focus-within:inline-flex dark:hover:bg-slate-800"
+                  >
+                    <Copy className="h-3 w-3" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {rowNotes.length > 0 && (
+          <div className="divide-y divide-slate-200 overflow-hidden rounded-lg border border-slate-200 bg-white dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900">
+            {rowNotes.map((note) => {
+              const commentDisplay = formatCommentDisplay(note.comment);
+              const isSelected = selectedNoteIds.has(note.id);
+              return (
+                <div
+                  key={note.id}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setContextMenu({ x: e.clientX, y: e.clientY, note });
+                  }}
+                  className={`group flex w-full items-start justify-between gap-2 px-3 py-2 transition ${
+                    isSelected
+                      ? 'bg-emerald-50/70 dark:bg-emerald-950/40'
+                      : 'hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                  }`}
+                >
+                  {selectionMode && (
+                    <button
+                      type="button"
+                      aria-label={`Seleccionar nota ${note.content}`}
+                      onClick={() => toggleNoteSelection(note.id)}
+                      className="mt-0.5 text-emerald-600"
+                    >
+                      {isSelected ? <CheckSquare className="h-3.5 w-3.5" /> : <Square className="h-3.5 w-3.5 text-slate-400" />}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      selectionMode ? toggleNoteSelection(note.id) : setEditingNote(note)
+                    }
+                    className="min-w-0 flex-1 text-left"
+                  >
+                    <div className="font-mono text-xs whitespace-pre-wrap text-slate-900 dark:text-slate-100">
+                      {note.content}
+                      {commentDisplay && (
+                        <span className="ml-2 font-sans text-xs text-slate-500 dark:text-slate-400">
+                          {commentDisplay}
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <button
+                      type="button"
+                      title="Copiar nota"
+                      aria-label={`Copiar nota ${note.content}`}
+                      onClick={() => void handleCopySingleNote(note)}
+                      className="hidden rounded p-1 text-slate-400 hover:bg-slate-200 hover:text-slate-700 group-hover:inline-flex group-focus-within:inline-flex dark:hover:bg-slate-700"
+                    >
+                      <Copy className="h-3 w-3" />
+                    </button>
+                    <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+                      {subcategoryNameById.get(note.subcategoryId) ?? 'Sin subcategoría'}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const syncLabel = !isOnline ? 'Offline' : user ? 'Sincronizado' : 'Local';
+
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
       {/* Topbar */}
@@ -465,6 +905,12 @@ export function App() {
           {deviceMode === 'public' && (
             <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-950 dark:text-amber-300">
               PÚBLICO
+            </span>
+          )}
+          {savedIndicator && (
+            <span className="hidden items-center gap-1 text-[11px] text-emerald-600 lg:inline-flex dark:text-emerald-400">
+              <Check className="h-3 w-3" />
+              {savedIndicator}
             </span>
           )}
         </div>
@@ -515,9 +961,28 @@ export function App() {
             ) : (
               <Cloud className="h-3.5 w-3.5 text-emerald-600" />
             )}
-            <span className="hidden sm:inline">
-              {!isOnline ? 'Offline' : user ? 'Sincronizado' : 'Local'}
-            </span>
+            <span className="hidden sm:inline">{syncLabel}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setDuplicatesOpen(true)}
+            title="Centro de revisión de duplicados"
+            aria-label="Revisar duplicados"
+            className="rounded-md p-1.5 text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+          >
+            <CopyCheck className="h-3.5 w-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setTrashOpen(true)}
+            title={`Papelera (${trashCount})`}
+            aria-label="Abrir papelera"
+            className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            {trashCount > 0 && <span className="text-[10px] font-semibold">{trashCount}</span>}
           </button>
 
           <button
@@ -527,31 +992,18 @@ export function App() {
             className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
           >
             <Upload className="h-3.5 w-3.5" />
-            <span className="hidden lg:inline">Importar</span>
+            <span className="hidden xl:inline">Importar</span>
           </button>
 
           <button
             type="button"
-            onClick={handleExportBackup}
-            title="Exportar respaldo JSON"
-            aria-label="Exportar respaldo JSON"
+            onClick={() => setBackupModalOpen(true)}
+            title="Almacenamiento, copias de seguridad y restauración"
+            aria-label="Almacenamiento y respaldos"
             className="rounded-md p-1.5 text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
           >
-            <Download className="h-3.5 w-3.5" />
+            <HardDrive className="h-3.5 w-3.5" />
           </button>
-
-          <label
-            title="Restaurar respaldo JSON"
-            className="cursor-pointer rounded-md px-1.5 py-1 text-[11px] font-medium text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
-          >
-            <span className="hidden xl:inline">Restaurar</span>
-            <input
-              type="file"
-              accept=".json"
-              onChange={(e) => void handleRestoreBackupFile(e)}
-              className="sr-only"
-            />
-          </label>
 
           <button
             type="button"
@@ -599,41 +1051,30 @@ export function App() {
           onSelectSubcategory={(catId, subId) => handleSelectSubcategory(catId, subId)}
           onCreateCategory={async (name) => {
             await repoRef.current?.createCategory(name);
+            markSaved();
             await refreshData();
             triggerSyncIfAuthenticated();
           }}
           onUpdateCategory={async (id, name) => {
             await repoRef.current?.updateCategory(id, name);
+            markSaved();
             await refreshData();
             triggerSyncIfAuthenticated();
           }}
-          onDeleteCategory={async (id) => {
-            await repoRef.current?.deleteCategory(id);
-            if (selectedCategoryId === id) {
-              setSelectedCategoryId(null);
-              setSelectedSubcategoryId(null);
-            }
-            await refreshData();
-            triggerSyncIfAuthenticated();
-          }}
+          onDeleteCategory={requestDeleteCategory}
           onCreateSubcategory={async (categoryId, name) => {
             await repoRef.current?.createSubcategory(categoryId, name);
+            markSaved();
             await refreshData();
             triggerSyncIfAuthenticated();
           }}
           onUpdateSubcategory={async (id, name) => {
             await repoRef.current?.updateSubcategory(id, { name });
+            markSaved();
             await refreshData();
             triggerSyncIfAuthenticated();
           }}
-          onDeleteSubcategory={async (id) => {
-            await repoRef.current?.deleteSubcategory(id);
-            if (selectedSubcategoryId === id) {
-              setSelectedSubcategoryId(null);
-            }
-            await refreshData();
-            triggerSyncIfAuthenticated();
-          }}
+          onDeleteSubcategory={requestDeleteSubcategory}
           mobileOpen={mobileMenuOpen}
           onCloseMobile={() => setMobileMenuOpen(false)}
         />
@@ -643,16 +1084,31 @@ export function App() {
             <div
               role="status"
               aria-live="polite"
-              className="mb-3 flex items-center justify-between rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-200"
+              className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-200"
             >
               <span>{statusBanner}</span>
-              <button
-                type="button"
-                onClick={() => setStatusBanner(null)}
-                className="font-semibold hover:underline"
-              >
-                Cerrar
-              </button>
+              <div className="flex items-center gap-3">
+                {undoAction && (
+                  <button
+                    type="button"
+                    onClick={() => void undoAction.run()}
+                    className="inline-flex items-center gap-1 font-semibold text-emerald-700 underline dark:text-emerald-300"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    {undoAction.label}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStatusBanner(null);
+                    setUndoAction(null);
+                  }}
+                  className="font-semibold hover:underline"
+                >
+                  Cerrar
+                </button>
+              </div>
             </div>
           )}
 
@@ -766,7 +1222,7 @@ export function App() {
             </form>
           </section>
 
-          {/* Header bar for active list */}
+          {/* UX-03 & UX-04 Toolbar */}
           <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
             <div className="text-xs text-slate-500 dark:text-slate-400">
               Mostrando <strong className="text-slate-900 dark:text-slate-100">{visibleNotes.length}</strong>{' '}
@@ -775,35 +1231,185 @@ export function App() {
               {selectedSubcategoryId && ` / ${subcategoryNameById.get(selectedSubcategoryId) ?? ''}`}
             </div>
 
-            {activeSubcategory && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <select
+                aria-label="Orden de notas"
+                value={sortMode}
+                onChange={(e) => setSortMode(e.target.value as SortOrderMode)}
+                className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] dark:border-slate-700 dark:bg-slate-900"
+              >
+                <option value="manual">Orden original</option>
+                <option value="alpha">Alfabético (A–Z)</option>
+                <option value="recent">Más recientes</option>
+              </select>
+
+              {!selectedSubcategoryId && (
+                <button
+                  type="button"
+                  onClick={() => setGroupedView((g) => !g)}
+                  className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium ${
+                    groupedView
+                      ? 'border-emerald-600 bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                      : 'border-slate-300 bg-white text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                  }`}
+                >
+                  <Layers className="h-3 w-3" />
+                  {groupedView ? 'Agrupado por subcategoría' : 'Lista tradicional'}
+                </button>
+              )}
+
+              {showGroupedLayout && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setCollapsedGroups({})}
+                    className="rounded border border-slate-200 px-2 py-1 text-[11px] text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                  >
+                    Expandir todos
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next: Record<string, boolean> = {};
+                      for (const g of groupedNoteSections) next[g.id] = true;
+                      setCollapsedGroups(next);
+                    }}
+                    className="rounded border border-slate-200 px-2 py-1 text-[11px] text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                  >
+                    Contraer todos
+                  </button>
+                </>
+              )}
+
               <button
                 type="button"
-                onClick={() => setCollectionEditorOpen((v) => !v)}
-                className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                onClick={() => {
+                  setSelectionMode((m) => {
+                    if (m) setSelectedNoteIds(new Set());
+                    return !m;
+                  });
+                }}
+                className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium ${
+                  selectionMode
+                    ? 'border-emerald-600 bg-emerald-600 text-white'
+                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200'
+                }`}
               >
-                <Edit3 className="h-3.5 w-3.5" />
-                {collectionEditorOpen ? 'Volver a vista de lista' : 'Editor de colección'}
+                <CheckSquare className="h-3 w-3" />
+                Selección múltiple
               </button>
-            )}
+
+              {activeSubcategory && (
+                <button
+                  type="button"
+                  onClick={() => setCollectionEditorOpen((v) => !v)}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                >
+                  <Edit3 className="h-3.5 w-3.5" />
+                  {collectionEditorOpen ? 'Volver a vista de lista' : 'Editor de colección'}
+                </button>
+              )}
+            </div>
           </div>
 
-          {/* Collection Editor OR Intelligent Note List */}
+          {/* UX-03 Bulk Selection Action Bar */}
+          {selectionMode && (
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs dark:border-emerald-900 dark:bg-emerald-950/40">
+              <div className="flex items-center gap-2">
+                <span className="font-semibold text-emerald-900 dark:text-emerald-200">
+                  {selectedNoteIds.size} seleccionada(s)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSelectedNoteIds(new Set(visibleNotes.map((n) => n.id)))}
+                  className="text-emerald-700 underline dark:text-emerald-300"
+                >
+                  Seleccionar todas ({visibleNotes.length})
+                </button>
+                {selectedNoteIds.size > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedNoteIds(new Set())}
+                    className="text-slate-600 underline dark:text-slate-300"
+                  >
+                    Limpiar
+                  </button>
+                )}
+              </div>
+
+              {selectedNoteIds.size > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => void handleBulkCopy()}
+                    className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900"
+                  >
+                    <Copy className="h-3 w-3" />
+                    Copiar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleBulkExport}
+                    className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900"
+                  >
+                    <Download className="h-3 w-3" />
+                    Exportar selección
+                  </button>
+                  <select
+                    aria-label="Mover selección a subcategoría"
+                    value={moveTargetSubId}
+                    onChange={(e) => setMoveTargetSubId(e.target.value)}
+                    className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] dark:border-slate-700 dark:bg-slate-900"
+                  >
+                    <option value="">Mover a...</option>
+                    {subcategories.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {categoryNameById.get(s.categoryId) ?? ''} / {s.name}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={!moveTargetSubId}
+                    onClick={() => void handleBulkMove()}
+                    className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-900"
+                  >
+                    <FolderInput className="h-3 w-3" />
+                    Mover
+                  </button>
+                  <button
+                    type="button"
+                    onClick={requestBulkDelete}
+                    className="inline-flex items-center gap-1 rounded bg-rose-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-rose-700"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                    Eliminar
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Collection Editor OR Grouped / Flat Intelligent Note List */}
           {collectionEditorOpen && activeSubcategory ? (
             <CollectionEditor
               subcategory={activeSubcategory}
               notes={notes.filter((n) => n.subcategoryId === activeSubcategory.id)}
               onCreateNote={async (input) => {
                 await repoRef.current?.createNote(input);
+                markSaved();
                 await refreshData();
                 triggerSyncIfAuthenticated();
               }}
               onUpdateNote={async (id, patch) => {
                 await repoRef.current?.updateNote(id, patch);
+                markSaved();
                 await refreshData();
                 triggerSyncIfAuthenticated();
               }}
               onDeleteNote={async (id) => {
                 await repoRef.current?.deleteNote(id);
+                markSaved();
                 await refreshData();
                 triggerSyncIfAuthenticated();
               }}
@@ -818,72 +1424,102 @@ export function App() {
                 Crea una nota arriba o usa el importador masivo para añadir varias a la vez.
               </p>
             </div>
-          ) : (
+          ) : showGroupedLayout ? (
             <div className="space-y-3">
-              {/* Tag-represented notes */}
-              {visibleNotes.some((n) => resolveNoteRepresentation(n, viewMode) === 'tag') && (
-                <div className="flex flex-wrap gap-1.5">
-                  {visibleNotes
-                    .filter((n) => resolveNoteRepresentation(n, viewMode) === 'tag')
-                    .map((note) => {
-                      const commentDisplay = formatCommentDisplay(note.comment);
-                      return (
-                        <button
-                          key={note.id}
-                          type="button"
-                          onClick={() => setEditingNote(note)}
-                          className="group inline-flex max-w-full items-baseline gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-left text-xs shadow-2xs transition hover:border-emerald-400 hover:bg-emerald-50/40 dark:border-slate-800 dark:bg-slate-900 dark:hover:border-emerald-700"
-                        >
-                          <span className="font-mono whitespace-pre-wrap text-slate-900 dark:text-slate-100">
-                            {note.content}
-                          </span>
-                          {commentDisplay && (
-                            <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                              {commentDisplay}
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
-                </div>
-              )}
-
-              {/* Row-represented notes */}
-              {visibleNotes.some((n) => resolveNoteRepresentation(n, viewMode) === 'row') && (
-                <div className="divide-y divide-slate-200 overflow-hidden rounded-lg border border-slate-200 bg-white dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900">
-                  {visibleNotes
-                    .filter((n) => resolveNoteRepresentation(n, viewMode) === 'row')
-                    .map((note) => {
-                      const commentDisplay = formatCommentDisplay(note.comment);
-                      return (
-                        <button
-                          key={note.id}
-                          type="button"
-                          onClick={() => setEditingNote(note)}
-                          className="flex w-full items-start justify-between gap-3 px-3.5 py-2.5 text-left transition hover:bg-slate-50 dark:hover:bg-slate-800/60"
-                        >
-                          <div className="min-w-0 flex-1">
-                            <div className="font-mono text-xs whitespace-pre-wrap text-slate-900 dark:text-slate-100">
-                              {note.content}
-                              {commentDisplay && (
-                                <span className="ml-2 font-sans text-xs text-slate-500 dark:text-slate-400">
-                                  {commentDisplay}
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                          <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-500 dark:bg-slate-800 dark:text-slate-400">
-                            {subcategoryNameById.get(note.subcategoryId) ?? ''}
-                          </span>
-                        </button>
-                      );
-                    })}
-                </div>
-              )}
+              {groupedNoteSections.map((group) => {
+                const isCollapsed = Boolean(collapsedGroups[group.id]);
+                return (
+                  <section
+                    key={group.id}
+                    aria-label={`Grupo ${group.title}`}
+                    className="rounded-lg border border-slate-200 bg-white/80 dark:border-slate-800 dark:bg-slate-900/60"
+                  >
+                    <button
+                      type="button"
+                      aria-expanded={!isCollapsed}
+                      onClick={() =>
+                        setCollapsedGroups((prev) => ({
+                          ...prev,
+                          [group.id]: !isCollapsed,
+                        }))
+                      }
+                      className="flex w-full items-center justify-between px-3 py-2 text-left text-xs font-semibold text-slate-800 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800/50"
+                    >
+                      <span className="flex items-center gap-1.5">
+                        {isCollapsed ? (
+                          <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
+                        ) : (
+                          <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+                        )}
+                        {group.title}
+                      </span>
+                      <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+                        {group.notes.length}
+                      </span>
+                    </button>
+                    {!isCollapsed && (
+                      <div className="border-t border-slate-100 p-3 dark:border-slate-800">
+                        {renderNoteCollection(group.notes)}
+                      </div>
+                    )}
+                  </section>
+                );
+              })}
             </div>
+          ) : (
+            renderNoteCollection(visibleNotes)
           )}
         </main>
       </div>
+
+      {/* UX-03 Context Menu */}
+      {contextMenu && (
+        <div
+          role="menu"
+          style={{ top: contextMenu.y, left: contextMenu.x }}
+          className="fixed z-50 w-44 rounded-md border border-slate-200 bg-white py-1 text-xs shadow-lg dark:border-slate-700 dark:bg-slate-900"
+        >
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => void handleCopySingleNote(contextMenu.note)}
+            className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
+          >
+            <Copy className="h-3.5 w-3.5" />
+            Copiar nota
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => setEditingNote(contextMenu.note)}
+            className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
+          >
+            <Edit3 className="h-3.5 w-3.5" />
+            Editar nota
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setSelectionMode(true);
+              toggleNoteSelection(contextMenu.note.id);
+            }}
+            className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-slate-100 dark:hover:bg-slate-800"
+          >
+            <CheckSquare className="h-3.5 w-3.5" />
+            Seleccionar
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => requestDeleteNote(contextMenu.note)}
+            className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/60"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            Enviar a papelera
+          </button>
+        </div>
+      )}
 
       {/* Modals */}
       {editingNote && (
@@ -893,13 +1529,14 @@ export function App() {
           subcategories={subcategories}
           onSave={async (id, patch) => {
             await repoRef.current?.updateNote(id, patch);
+            markSaved();
             await refreshData();
             triggerSyncIfAuthenticated();
           }}
-          onDelete={async (id) => {
-            await repoRef.current?.deleteNote(id);
-            await refreshData();
-            triggerSyncIfAuthenticated();
+          onDelete={async () => {
+            const target = editingNote;
+            setEditingNote(null);
+            requestDeleteNote(target);
           }}
           onClose={() => setEditingNote(null)}
         />
@@ -922,6 +1559,7 @@ export function App() {
                 comment: item.comment,
               });
             }
+            markSaved();
             await refreshData();
             setStatusBanner(`Importadas ${items.length} notas correctamente.`);
             triggerSyncIfAuthenticated();
@@ -935,6 +1573,7 @@ export function App() {
           conflicts={conflicts}
           onResolve={async (conflictId, resolution, mergedFields) => {
             await repoRef.current?.resolveConflict(conflictId, resolution, mergedFields);
+            markSaved();
             await refreshData();
             triggerSyncIfAuthenticated();
           }}
@@ -952,6 +1591,73 @@ export function App() {
           onAuthChanged={handleAuthChanged}
           onClose={() => setAuthModalOpen(false)}
         />
+      )}
+
+      {trashOpen && (
+        <TrashModal
+          trash={trash}
+          onRestoreCategory={async (id) => {
+            await repoRef.current?.restoreCategory(id, true);
+            await refreshData();
+            setStatusBanner('Categoría restaurada desde la papelera.');
+            triggerSyncIfAuthenticated();
+          }}
+          onRestoreSubcategory={async (id) => {
+            await repoRef.current?.restoreSubcategory(id, true);
+            await refreshData();
+            setStatusBanner('Subcategoría restaurada desde la papelera.');
+            triggerSyncIfAuthenticated();
+          }}
+          onRestoreNote={async (id) => {
+            await repoRef.current?.restoreNote(id);
+            await refreshData();
+            setStatusBanner('Nota restaurada desde la papelera.');
+            triggerSyncIfAuthenticated();
+          }}
+          onEmptyTrash={async () => {
+            setConfirmDialog({
+              title: 'Vaciar papelera permanentemente',
+              message: '¿Deseas eliminar de forma irreversible todos los elementos de la papelera?',
+              consequence: `Se eliminarán permanentemente ${trashCount} elemento(s). Esta acción no se puede deshacer.`,
+              confirmLabel: 'Vaciar papelera',
+              onConfirm: async () => {
+                await repoRef.current?.emptyTrash();
+                await refreshData();
+                setStatusBanner('Papelera vaciada.');
+              },
+            });
+          }}
+          onClose={() => setTrashOpen(false)}
+        />
+      )}
+
+      {backupModalOpen && (
+        <BackupRestoreModal
+          deviceMode={deviceMode}
+          categories={categories}
+          subcategories={subcategories}
+          notes={notes}
+          trashCount={trashCount}
+          lastSyncedAt={syncStatus.lastSyncedAt}
+          syncLabel={syncLabel}
+          onExportBackup={handleExportBackup}
+          onRestoreBackup={handleRestoreBackup}
+          onClose={() => setBackupModalOpen(false)}
+        />
+      )}
+
+      {duplicatesOpen && (
+        <DuplicatesModal
+          notes={notes}
+          categories={categories}
+          subcategories={subcategories}
+          onDeleteNote={(note) => requestDeleteNote(note)}
+          onClose={() => setDuplicatesOpen(false)}
+        />
+      )}
+
+      {confirmDialog && (
+        <ConfirmDialog dialog={confirmDialog} onClose={() => setConfirmDialog(null)} />
       )}
 
       {locked && (
