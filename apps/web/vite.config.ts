@@ -37,6 +37,17 @@ export default defineConfig({
       },
     }),
   ],
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          'vendor-react': ['react', 'react-dom'],
+          'vendor-rxdb': ['rxdb', 'dexie', 'rxjs'],
+          'vendor-search-icons': ['minisearch', 'lucide-react'],
+        },
+      },
+    },
+  },
   server: {
     port: 5173,
     strictPort: true,

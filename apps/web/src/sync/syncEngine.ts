@@ -22,6 +22,16 @@ export interface SyncTransport {
   push(mutations: SyncPushItem[]): Promise<SyncPushResponse>;
 }
 
+export class SyncHttpError extends Error {
+  constructor(
+    public readonly status: number,
+    message: string
+  ) {
+    super(message);
+    this.name = 'SyncHttpError';
+  }
+}
+
 export class HttpSyncTransport implements SyncTransport {
   constructor(private readonly baseUrl = '') {}
 
@@ -33,7 +43,7 @@ export class HttpSyncTransport implements SyncTransport {
       body: JSON.stringify({ checkpoints, limit: 200 }),
     });
     if (!res.ok) {
-      throw new Error(`Error al descargar cambios (${res.status})`);
+      throw new SyncHttpError(res.status, `Error al descargar cambios (${res.status})`);
     }
     return (await res.json()) as SyncPullResponse;
   }
@@ -46,7 +56,7 @@ export class HttpSyncTransport implements SyncTransport {
       body: JSON.stringify({ mutations }),
     });
     if (!res.ok) {
-      throw new Error(`Error al enviar cambios (${res.status})`);
+      throw new SyncHttpError(res.status, `Error al enviar cambios (${res.status})`);
     }
     return (await res.json()) as SyncPushResponse;
   }
@@ -211,9 +221,17 @@ export class EverlainSyncEngine {
       };
     } catch (err) {
       this.syncing = false;
-      this.lastError = err instanceof Error ? err.message : String(err);
+      const isUnauthorized = err instanceof SyncHttpError && err.status === 401;
+      this.lastError = isUnauthorized
+        ? 'Sesión expirada o revocada. Inicia sesión nuevamente para sincronizar.'
+        : err instanceof Error
+          ? err.message
+          : String(err);
       await this.emitStatus('error');
-      this.scheduleRetry();
+      // Never loop retries infinitely when authentication is expired/revoked
+      if (!isUnauthorized) {
+        this.scheduleRetry();
+      }
       return {
         state: 'error',
         lastSyncedAt: this.lastSyncedAt,

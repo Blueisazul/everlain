@@ -41,19 +41,37 @@ import {
 import { EverlainRepository } from './db/repository';
 import { EverlainSyncEngine, HttpSyncTransport, type SyncStatusSnapshot } from './sync/syncEngine';
 import { EverlainAuthClient, type AuthUser } from './auth/authClient';
+import { resolveApiBaseUrl } from './config/apiBaseUrl';
 import { Sidebar } from './components/Sidebar';
 import { NoteEditorModal } from './components/NoteEditorModal';
 import { CollectionEditor } from './components/CollectionEditor';
 import { ImporterModal } from './components/ImporterModal';
 import { ConflictModal } from './components/ConflictModal';
 import { AuthModal } from './components/AuthModal';
-import { LockScreen } from './components/LockScreen';
+import { LockScreen, type StoredPinRecord } from './components/LockScreen';
 
 const INACTIVITY_LOCK_MS = 15 * 60 * 1000;
+const PIN_STORAGE_KEY = 'everlain_lock_pin_v1';
+const THEME_STORAGE_KEY = 'everlain_theme_v1';
+
+function readStoredPin(): StoredPinRecord | null {
+  if (typeof localStorage === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(PIN_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredPinRecord>;
+    return parsed.salt && parsed.hash ? { salt: parsed.salt, hash: parsed.hash } : null;
+  } catch {
+    return null;
+  }
+}
 
 export function App() {
   const [deviceMode, setDeviceMode] = useState<DeviceMode>('personal');
-  const [darkMode, setDarkMode] = useState(false);
+  const [darkMode, setDarkMode] = useState(() => {
+    if (typeof localStorage === 'undefined') return false;
+    return localStorage.getItem(THEME_STORAGE_KEY) === 'dark';
+  });
   const [viewMode, setViewMode] = useState<ViewMode>('auto');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -78,9 +96,10 @@ export function App() {
   const [conflictsOpen, setConflictsOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [locked, setLocked] = useState(false);
-  const [lockPin] = useState('');
+  const [pinRecord, setPinRecord] = useState<StoredPinRecord | null>(() => readStoredPin());
 
   const [user, setUser] = useState<AuthUser | null>(null);
+  const [currentSessionId, setCurrentSessionId] = useState<string | null>(null);
   const [isOnline, setIsOnline] = useState(
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
@@ -95,7 +114,8 @@ export function App() {
   const dbRef = useRef<EverlainDatabase | null>(null);
   const repoRef = useRef<EverlainRepository | null>(null);
   const syncRef = useRef<EverlainSyncEngine | null>(null);
-  const authClient = useMemo(() => new EverlainAuthClient(), []);
+  const apiBaseUrl = useMemo(() => resolveApiBaseUrl(), []);
+  const authClient = useMemo(() => new EverlainAuthClient(apiBaseUrl), [apiBaseUrl]);
   const globalSearchRef = useRef<HTMLInputElement | null>(null);
 
   const refreshData = useCallback(async () => {
@@ -133,24 +153,41 @@ export function App() {
         dbRef.current = null;
       }
 
+      // Check server session FIRST so a public-mode session NEVER syncs into personal IndexedDB (Rule 5)
+      const sessionInfo = await authClient.getSession();
+      if (!active) return;
+      if (
+        sessionInfo.authenticated &&
+        sessionInfo.session?.deviceMode === 'public' &&
+        deviceMode !== 'public'
+      ) {
+        setDeviceMode('public');
+        return;
+      }
+
       const db = await openEverlainDatabase({ deviceMode });
       if (!active) {
         await closeEverlainDatabase(db);
         return;
       }
 
-      const repo = new EverlainRepository(db, user?.id ?? 'local');
+      const effectiveUser = sessionInfo.authenticated ? sessionInfo.user : null;
+      const repo = new EverlainRepository(db, effectiveUser?.id ?? 'local');
       dbRef.current = db;
       repoRef.current = repo;
 
-      // Seed initial hierarchy only if personal DB is brand new & empty
+      // Seed initial hierarchy only if DB is brand new & empty
       const existingCats = await repo.listCategories();
       if (existingCats.length === 0) {
         const cat = await repo.createCategory('General');
         await repo.createSubcategory(cat.id, 'Notas rápidas');
       }
 
-      const syncEngine = new EverlainSyncEngine(repo, new HttpSyncTransport(), deviceMode);
+      const syncEngine = new EverlainSyncEngine(
+        repo,
+        new HttpSyncTransport(apiBaseUrl),
+        deviceMode
+      );
       syncRef.current = syncEngine;
       syncEngine.subscribe((snapshot) => {
         setSyncStatus(snapshot);
@@ -159,10 +196,9 @@ export function App() {
 
       await refreshData();
 
-      // Check existing server session if reachable
-      const sessionInfo = await authClient.getSession();
       if (active && sessionInfo.authenticated && sessionInfo.user) {
         setUser(sessionInfo.user);
+        setCurrentSessionId(sessionInfo.session?.id ?? null);
         repo.setOwnerId(sessionInfo.user.id);
         void syncEngine.syncOnce();
       }
@@ -174,12 +210,29 @@ export function App() {
       active = false;
       syncRef.current?.dispose();
     };
-  }, [deviceMode, authClient, refreshData]);
+  }, [deviceMode, authClient, apiBaseUrl, refreshData]);
 
-  // Theme class management
+  // Theme class management (persisted ONLY in personal mode)
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
-  }, [darkMode]);
+    if (deviceMode === 'personal' && typeof localStorage !== 'undefined') {
+      localStorage.setItem(THEME_STORAGE_KEY, darkMode ? 'dark' : 'light');
+    }
+  }, [darkMode, deviceMode]);
+
+  const handleSetPinRecord = useCallback(
+    (next: StoredPinRecord | null) => {
+      setPinRecord(next);
+      if (deviceMode === 'personal' && typeof localStorage !== 'undefined') {
+        if (next) {
+          localStorage.setItem(PIN_STORAGE_KEY, JSON.stringify(next));
+        } else {
+          localStorage.removeItem(PIN_STORAGE_KEY);
+        }
+      }
+    },
+    [deviceMode]
+  );
 
   // Online / Offline listeners + auto sync on reconnect
   useEffect(() => {
@@ -349,16 +402,39 @@ export function App() {
     triggerSyncIfAuthenticated();
   };
 
-  const handleAuthChanged = async (nextUser: AuthUser | null) => {
+  const handleAuthChanged = async (
+    nextUser: AuthUser | null,
+    nextSessionId: string | null = null
+  ) => {
     setUser(nextUser);
+    setCurrentSessionId(nextSessionId);
     if (!nextUser && deviceMode === 'public' && dbRef.current) {
-      // Public mode logout: immediately wipe all ephemeral RAM data & session storage
+      // Public mode logout / self-revocation: wipe ephemeral RAM DB, rebind syncRef, clear UI state
+      syncRef.current?.dispose();
       await destroyEverlainDatabase(dbRef.current);
       dbRef.current = null;
       sessionStorage.clear();
+      setQuickContent('');
+      setQuickComment('');
+      setGlobalQuery('');
+      setContextQuery('');
+      setEditingNote(null);
+      setCollectionEditorOpen(false);
+
       const freshDb = await openEverlainDatabase({ deviceMode: 'public' });
+      const freshRepo = new EverlainRepository(freshDb, 'local');
+      const freshSync = new EverlainSyncEngine(
+        freshRepo,
+        new HttpSyncTransport(apiBaseUrl),
+        'public'
+      );
+      freshSync.subscribe((snapshot) => {
+        setSyncStatus(snapshot);
+        void refreshData();
+      });
       dbRef.current = freshDb;
-      repoRef.current = new EverlainRepository(freshDb, 'local');
+      repoRef.current = freshRepo;
+      syncRef.current = freshSync;
       await refreshData();
       setStatusBanner('Sesión cerrada y datos temporales eliminados.');
       return;
@@ -870,6 +946,7 @@ export function App() {
         <AuthModal
           authClient={authClient}
           user={user}
+          currentSessionId={currentSessionId}
           deviceMode={deviceMode}
           onChangeDeviceMode={(mode) => setDeviceMode(mode)}
           onAuthChanged={handleAuthChanged}
@@ -877,7 +954,13 @@ export function App() {
         />
       )}
 
-      {locked && <LockScreen pin={lockPin} onUnlock={() => setLocked(false)} />}
+      {locked && (
+        <LockScreen
+          pinRecord={deviceMode === 'personal' ? pinRecord : null}
+          onSetPinRecord={handleSetPinRecord}
+          onUnlock={() => setLocked(false)}
+        />
+      )}
     </div>
   );
 }

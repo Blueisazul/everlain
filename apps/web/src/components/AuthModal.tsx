@@ -6,15 +6,17 @@ import type { AuthSessionInfo, AuthUser, EverlainAuthClient } from '../auth/auth
 interface AuthModalProps {
   authClient: EverlainAuthClient;
   user: AuthUser | null;
+  currentSessionId: string | null;
   deviceMode: DeviceMode;
   onChangeDeviceMode: (mode: DeviceMode) => void;
-  onAuthChanged: (user: AuthUser | null) => Promise<void>;
+  onAuthChanged: (user: AuthUser | null, sessionId?: string | null) => Promise<void>;
   onClose: () => void;
 }
 
 export const AuthModal: React.FC<AuthModalProps> = ({
   authClient,
   user,
+  currentSessionId,
   deviceMode,
   onChangeDeviceMode,
   onAuthChanged,
@@ -43,7 +45,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         mode === 'register'
           ? await authClient.signUp({ email, password, name, deviceMode })
           : await authClient.signIn({ email, password, deviceMode });
-      await onAuthChanged(res.user);
+      await onAuthChanged(res.user, res.session?.id ?? null);
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Error de autenticación.');
@@ -143,6 +145,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                         type="button"
                         onClick={async () => {
                           await authClient.revokeSession(s.id);
+                          if (s.id === currentSessionId) {
+                            await onAuthChanged(null, null);
+                            onClose();
+                            return;
+                          }
                           setSessions(await authClient.listSessions());
                         }}
                         aria-label="Revocar sesión"
