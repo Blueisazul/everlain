@@ -1,14 +1,34 @@
 # Everlain
 
-Aplicación personal de gestión de notas **offline-first**, de código abierto, autohospedable y con **coste operativo USD 0**.
+Aplicación personal de gestión de notas **offline-first**, de código abierto, autohospedable y **sin costes obligatorios de servicios comerciales ni dependencias SaaS**.
 
 ## Principios fundamentales
 
-- **Independencia total y coste cero**: sin servicios SaaS, sin APIs comerciales obligatorias, sin telemetría y sin funciones premium/comerciales de herramientas OSS.
-- **Control total de datos**: almacenamiento local (IndexedDB vía RxDB + Dexie en modo personal; memoria efímera en modo público) y sincronización bidireccional mediante infraestructura propia.
+- **Independencia tecnológica y software libre**: sin servicios SaaS obligatorios, sin APIs comerciales, sin telemetría ni plugins premium de herramientas OSS.
+- **Control total de datos**: almacenamiento local (IndexedDB vía RxDB + Dexie en modo personal; memoria efímera en modo público) y sincronización bidireccional mediante infraestructura propia (SQLite opcionalmente sin Docker, o Apache CouchDB 3.4).
 - **Dos modalidades con lógica compartida**:
   - **Escritorio** (Tauri 2 + WebView2 en Windows), 100 % funcional sin conexión.
   - **Web / PWA**, accesible desde otros dispositivos con soporte offline en dispositivos personales y modo efímero seguro en dispositivos públicos o compartidos.
+- **Vistas flexibles**: tags visuales (`Auto`, `Compacto`), `Filas` y **Vista Documento / Blog** (bloques libres Markdown + editor enriquecido Tiptap MIT diferido + notas estructuradas sin fusión destructiva).
+
+## Inicio rápido local
+
+```powershell
+npm ci
+npm run dev:web          # Interfaz Web/PWA en http://localhost:5173 (100 % funcional sin backend)
+npm run dev:api          # API opcional en http://127.0.0.1:3001 (SQLite por defecto, sin Docker)
+npm run typecheck        # Verificación TypeScript en todos los workspaces
+npm test                 # Suite automatizada (@everlain/core, @everlain/web, @everlain/api)
+npm run build            # Build de producción Web/PWA + API
+```
+
+Para provisionar una cuenta personal en tu API local sin guardar contraseñas en archivos:
+
+```powershell
+$env:EVERLAIN_BOOTSTRAP_USER="Santi"
+$env:EVERLAIN_BOOTSTRAP_PASSWORD="<tu-contraseña-segura>"
+npm run bootstrap:user --workspace=@everlain/api
+```
 
 ## Organización jerárquica
 

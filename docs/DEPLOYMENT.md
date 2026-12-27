@@ -1,6 +1,6 @@
 # Despliegue y Distribución — Everlain
 
-Everlain opera con **coste operativo USD 0** y puede desplegarse completamente en infraestructura propia o ejecutarse localmente sin servicios comerciales.
+Everlain opera **sin costes obligatorios de servicios comerciales ni dependencias SaaS** (únicamente el hardware, electricidad, conexión o dominio opcional que ya posea el propietario) y puede desplegarse completamente en infraestructura propia o ejecutarse localmente.
 
 ---
 
@@ -70,4 +70,14 @@ docker compose up -d
      $env:EVERLAIN_BOOTSTRAP_PASSWORD="<tu-contraseña-segura>"
      npm run bootstrap:user --workspace=@everlain/api
      ```
-  4. En la interfaz web o de escritorio, abrir **Configuración → Sincronización** y guardar la URL HTTPS de tu API propia. Ver arquitectura completa en [NT-21-REMOTE-ACCESS-AND-LOCAL-MODE.md](../NT-21-REMOTE-ACCESS-AND-LOCAL-MODE.md).
+  4. En la interfaz web o de escritorio, abrir **Configuración → Sincronización** y guardar la URL HTTPS de tu API propia. Ver arquitectura completa y advertencia sobre cookies de terceros en [NT-21-REMOTE-ACCESS-AND-LOCAL-MODE.md](../NT-21-REMOTE-ACCESS-AND-LOCAL-MODE.md) y [NT-23-REPOSITORY-CLOSURE-AND-RELEASE-READINESS.md](../NT-23-REPOSITORY-CLOSURE-AND-RELEASE-READINESS.md).
+
+### Recomendación de despliegue remoto fiable (Escenario A — Mismo Origen)
+
+> **Importante sobre cookies de terceros:** Los navegadores modernos (Safari ITP, Firefox ETP Strict, Brave y políticas de privacidad en Chrome) pueden bloquear cookies `SameSite=None` cuando el frontend está en `blueisazul.github.io` y la API en un dominio distinto. Para **fiabilidad del 100 % en todos los navegadores**, sirve `apps/web/dist` y `/api/*` bajo **el mismo dominio propio** mediante Caddy o Nginx (cookies `SameSite=Lax` de primer origen, cero dependencia de GitHub en tiempo de ejecución).
+
+### Ejecución persistente de la API como servicio (sin comandos manuales diarios)
+
+- **Linux (`systemd`):** crear `/etc/systemd/system/everlain-api.service` apuntando a `npm run start --workspace=@everlain/api` con `WorkingDirectory=/ruta/a/everlain`, `EnvironmentFile=/ruta/a/everlain/.env`, `Restart=always`, y activar con `sudo systemctl enable --now everlain-api`.
+- **Windows (`NSSM` — Non-Sucking Service Manager, dominio público / OSS):** instalar el servicio apuntando a `node.exe` / `tsx src/index.ts` en `apps/api`, definir variables de entorno (`EVERLAIN_DATA_DIR`, `EVERLAIN_SYNC_BACKEND=sqlite`, `TRUSTED_ORIGINS`) y configurar inicio automático.
+- **Docker Compose (Linux/Windows con Docker):** `docker compose up -d` incluye `restart: unless-stopped` y healthchecks en `couchdb` y `api`.
