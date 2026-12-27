@@ -6,3 +6,5 @@ export * from './display.js';
 export * from './backup.js';
 export * from './duplicates.js';
 export * from './compositeDocument.js';
+export * from './crypto.js';
+export * from './githubSync.js';

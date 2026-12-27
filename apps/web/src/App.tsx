@@ -1643,6 +1643,9 @@ export function App() {
             syncStatus={syncStatus}
             apiBaseUrl={apiBaseUrl}
             hasPin={Boolean(pinRecord)}
+            categories={categories}
+            subcategories={subcategories}
+            notes={notes}
             counts={{
               categories: categories.length,
               subcategories: subcategories.length,
@@ -1661,6 +1664,7 @@ export function App() {
             onOpenAuth={() => setAuthModalOpen(true)}
             onOpenBackup={() => setBackupModalOpen(true)}
             onExportBackup={handleExportBackup}
+            onRestoreBackup={handleRestoreBackup}
             onOpenDuplicates={() => setDuplicatesOpen(true)}
             onOpenTrash={() => setTrashOpen(true)}
             onOpenImporter={() => setImporterOpen(true)}

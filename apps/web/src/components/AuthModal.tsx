@@ -33,11 +33,32 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [password, setPassword] = useState('');
   const [name, setName] = useState('');
   const [apiInput, setApiInput] = useState(apiBaseUrl);
+  const [healthStatus, setHealthStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [sessions, setSessions] = useState<AuthSessionInfo[]>([]);
 
   const isStaticPagesWithoutApi = isStaticGitHubPagesHost() && !apiBaseUrl;
+
+  const handleTestApiHealth = async () => {
+    setHealthStatus('Comprobando /api/health...');
+    const target = (apiInput.trim().replace(/\/+$/, '') || apiBaseUrl) + '/api/health';
+    try {
+      const res = await fetch(target, { method: 'GET', cache: 'no-store' });
+      const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
+      if (!res.ok || !contentType.includes('application/json')) {
+        setHealthStatus(
+          `Sin API válida en ${target} (HTTP ${res.status}). Everlain sigue funcionando 100 % en modo local.`
+        );
+        return;
+      }
+      setHealthStatus(`API Everlain accesible y operativa en ${target}.`);
+    } catch {
+      setHealthStatus(
+        `No se pudo contactar ${target}. Comprueba si apps/api está encendido o usa el modo local sin cuenta.`
+      );
+    }
+  };
 
   useEffect(() => {
     setApiInput(apiBaseUrl);
@@ -133,14 +154,30 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   onClick={() => {
                     onChangeApiBaseUrl(apiInput);
                     setError(null);
+                    setHealthStatus(null);
                   }}
                   className="rounded bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900"
                 >
                   Aplicar
                 </button>
+                <button
+                  type="button"
+                  onClick={() => void handleTestApiHealth()}
+                  className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                >
+                  Probar
+                </button>
               </div>
               <p className="mt-1 text-[11px] text-slate-500">
                 Endpoint actual: <code>{apiBaseUrl || '(mismo origen / proxy local)'}</code>
+              </p>
+              {healthStatus && (
+                <p role="status" className="mt-1 text-[11px] text-slate-700 dark:text-slate-300">
+                  {healthStatus}
+                </p>
+              )}
+              <p className="mt-1.5 text-[11px] text-slate-500">
+                <strong>Tres modos independientes:</strong> (A) Modo local sin cuenta ya activo · (B) Cuenta personal en tu API Everlain (ej. <code>Santi</code>) · (C) Sincronización GitHub cifrada opcional en <em>Configuración → Sincronización</em>.
               </p>
             </div>
           )}

@@ -24,12 +24,22 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import { EVERLAIN_APP_VERSION, type DeviceMode, type ViewMode } from '@everlain/core';
+import {
+  EVERLAIN_APP_VERSION,
+  type BackupRestoreMode,
+  type Category,
+  type DeviceMode,
+  type EverlainBackup,
+  type Note,
+  type Subcategory,
+  type ViewMode,
+} from '@everlain/core';
 import type { AuthUser } from '../auth/authClient';
 import type { SyncStatusSnapshot } from '../sync/syncEngine';
 import { isStaticGitHubPagesHost } from '../config/apiBaseUrl';
 import { EVERLAIN_BUILD_INFO } from '../config/buildInfo';
 import { EverlainLogo } from './EverlainLogo';
+import { GitHubSyncPanel } from './GitHubSyncPanel';
 
 export type SettingsTabId =
   | 'account'
@@ -69,6 +79,9 @@ interface SettingsModalProps {
   syncStatus: SyncStatusSnapshot;
   apiBaseUrl: string;
   hasPin: boolean;
+  categories?: Category[];
+  subcategories?: Subcategory[];
+  notes?: Note[];
   counts: {
     categories: number;
     subcategories: number;
@@ -85,6 +98,10 @@ interface SettingsModalProps {
   onOpenAuth: () => void;
   onOpenBackup: () => void;
   onExportBackup: () => void;
+  onRestoreBackup?: (
+    backup: EverlainBackup,
+    options: { mode: BackupRestoreMode; confirmReplace: boolean }
+  ) => Promise<void>;
   onOpenDuplicates: () => void;
   onOpenTrash: () => void;
   onOpenImporter: () => void;
@@ -115,6 +132,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   syncStatus,
   apiBaseUrl,
   hasPin,
+  categories = [],
+  subcategories = [],
+  notes = [],
   counts,
   onChangeDeviceMode,
   onToggleDarkMode,
@@ -125,6 +145,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onOpenAuth,
   onOpenBackup,
   onExportBackup,
+  onRestoreBackup,
   onOpenDuplicates,
   onOpenTrash,
   onOpenImporter,
@@ -548,6 +569,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </button>
                   )}
                 </div>
+
+                {onRestoreBackup && (
+                  <GitHubSyncPanel
+                    isOnline={isOnline}
+                    categories={categories}
+                    subcategories={subcategories}
+                    notes={notes}
+                    onExportBackup={onExportBackup}
+                    onRestoreBackup={onRestoreBackup}
+                  />
+                )}
               </section>
             )}
 

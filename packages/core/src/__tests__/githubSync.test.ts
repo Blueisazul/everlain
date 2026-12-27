@@ -1,0 +1,113 @@
+import { describe, expect, it } from 'vitest';
+import {
+  GitHubEncryptedSyncClient,
+  InMemoryGitHubApiAdapter,
+  type Category,
+  type GitHubSyncDataset,
+  type Note,
+  type Subcategory,
+} from '../index.js';
+
+const TEST_ITERATIONS = 10_000;
+const REPO = { owner: 'Blueisazul', repo: 'everlain-private-data', branch: 'main' };
+
+function makeSyntheticDataset(): GitHubSyncDataset {
+  const now = '2026-12-27T18:00:00.000Z';
+  const categories: Category[] = [
+    { id: 'cat-1', ownerId: 'local', name: 'Proyectos', sortOrder: 0, revision: 1, createdAt: now, updatedAt: now, _deleted: false },
+  ];
+  const subcategories: Subcategory[] = [
+    { id: 'sub-1', ownerId: 'local', categoryId: 'cat-1', name: 'Referencias', sortOrder: 0, revision: 1, createdAt: now, updatedAt: now, _deleted: false },
+    { id: 'sub-2', ownerId: 'local', categoryId: 'cat-1', name: 'Artículos', sortOrder: 1, revision: 1, createdAt: now, updatedAt: now, _deleted: false },
+  ];
+  const notes: Note[] = [
+    { id: 'n-1', ownerId: 'local', categoryId: 'cat-1', subcategoryId: 'sub-1', content: 'rizaga', comment: 'etiqueta', sortOrder: 0, revision: 1, createdAt: now, updatedAt: now, _deleted: false },
+    { id: 'n-2', ownerId: 'local', categoryId: 'cat-1', subcategoryId: 'sub-1', content: 'alina.01 blue', comment: 'espacios exactos', sortOrder: 1, revision: 1, createdAt: now, updatedAt: now, _deleted: false },
+    { id: 'n-3', ownerId: 'local', categoryId: 'cat-1', subcategoryId: 'sub-1', content: 'Ñandú / € / «citas» | pipe', comment: 'caracteres especiales', sortOrder: 2, revision: 1, createdAt: now, updatedAt: now, _deleted: false },
+    { id: 'n-4', ownerId: 'local', categoryId: 'cat-1', subcategoryId: 'sub-2', content: '# Documento Largo\n\n' + 'Párrafo extenso de prueba. '.repeat(20), comment: 'borrador', sortOrder: 0, blockKind: 'freeform', revision: 1, createdAt: now, updatedAt: now, _deleted: false },
+    { id: 'n-5', ownerId: 'local', categoryId: 'cat-1', subcategoryId: 'sub-2', content: 'checklist final', comment: '', sortOrder: 1, revision: 1, createdAt: now, updatedAt: now, _deleted: false },
+  ];
+  return { categories, subcategories, notes };
+}
+
+describe('Mission 04 Bloque 6 — Isolated Encrypted GitHub Sync Prototype', () => {
+  it('completes full lifecycle: upload encrypted, download on device B, detect concurrent conflict, survive network failure, and restore previous snapshot', async () => {
+    const adapter = new InMemoryGitHubApiAdapter();
+    const deviceA = new GitHubEncryptedSyncClient(adapter, REPO, 'win-desktop-A', TEST_ITERATIONS);
+    const deviceB = new GitHubEncryptedSyncClient(adapter, REPO, 'web-browser-B', TEST_ITERATIONS);
+    const passphrase = 'ClaveSeparadaDeCifrado#2026';
+
+    // 1. First encrypted upload from Device A
+    const datasetA = makeSyntheticDataset();
+    const push1 = await deviceA.pushEncryptedSnapshot({
+      dataset: datasetA,
+      passphrase,
+      expectedHeadSha: null,
+    });
+    expect(push1.status).toBe('pushed');
+    expect(push1.revision).toBe(1);
+    expect(push1.headCommitSha).toBeTruthy();
+
+    // Verify zero plaintext notes stored on GitHub
+    const storedFiles = adapter.getAllStoredFiles(REPO);
+    for (const [path, raw] of storedFiles.entries()) {
+      expect(path).not.toContain('rizaga');
+      expect(raw).not.toContain('rizaga');
+      expect(raw).not.toContain('alina.01 blue');
+    }
+
+    // 2. Download & decrypt on Device B, reconstructing full hierarchy
+    const pulledB = await deviceB.downloadSnapshot(passphrase);
+    expect(pulledB).not.toBeNull();
+    expect(pulledB!.backup.categories).toHaveLength(1);
+    expect(pulledB!.backup.subcategories).toHaveLength(2);
+    expect(pulledB!.backup.notes).toHaveLength(5);
+    expect(pulledB!.backup.notes.find((n) => n.id === 'n-3')?.content).toContain('Ñandú');
+
+    // 3. Device A publishes revision 2 while Device B is offline and edits n-1 concurrently
+    const datasetA2: GitHubSyncDataset = {
+      ...datasetA,
+      notes: datasetA.notes.map((n) => (n.id === 'n-1' ? { ...n, content: 'rizaga editado en A' } : n)),
+    };
+    const push2 = await deviceA.pushEncryptedSnapshot({
+      dataset: datasetA2,
+      passphrase,
+      expectedHeadSha: push1.headCommitSha,
+    });
+    expect(push2.status).toBe('pushed');
+    expect(push2.revision).toBe(2);
+
+    // 4. Device B reconnects with stale expectedHeadSha -> conflict detected, NO silent overwrite!
+    const datasetBOffline: GitHubSyncDataset = {
+      ...datasetA,
+      notes: datasetA.notes.map((n) => (n.id === 'n-1' ? { ...n, content: 'rizaga editado offline en B' } : n)),
+    };
+    const conflictPush = await deviceB.pushEncryptedSnapshot({
+      dataset: datasetBOffline,
+      passphrase,
+      expectedHeadSha: pulledB!.headCommitSha,
+    });
+    expect(conflictPush.status).toBe('conflict');
+    expect(conflictPush.conflicts).toHaveLength(1);
+    expect(conflictPush.conflicts![0].noteId).toBe('n-1');
+    expect(conflictPush.conflicts![0].reason).toBe('concurrent_edit');
+
+    // 5. Simulated network failure mid-publish leaves remote intact at rev 2
+    adapter.failNextPublish = true;
+    await expect(
+      deviceA.pushEncryptedSnapshot({
+        dataset: datasetA2,
+        passphrase,
+        expectedHeadSha: push2.headCommitSha,
+      })
+    ).rejects.toThrow(/Fallo de red simulado/);
+    const afterFailure = await deviceA.readManifest(passphrase);
+    expect(afterFailure?.manifest.revision).toBe(2);
+
+    // 6. Snapshot rollback recovery: recover revision 1 from manifest history
+    const rev1Entry = afterFailure!.manifest.history.find((h) => h.revision === 1);
+    expect(rev1Entry).toBeDefined();
+    const recoveredRev1 = await deviceB.downloadSnapshot(passphrase, rev1Entry!.path);
+    expect(recoveredRev1!.backup.notes.find((n) => n.id === 'n-1')?.content).toBe('rizaga');
+  });
+});
