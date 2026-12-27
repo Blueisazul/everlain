@@ -55,4 +55,19 @@ docker compose up -d
 
 - **CouchDB 3.4:** `http://127.0.0.1:5984` (nunca exponer a Internet ni con credenciales en el frontend).
 - **Everlain API:** `http://127.0.0.1:3001` (`GET /api/health`).
-- **HTTPS / Producción:** Colocar un proxy inverso con TLS (Caddy / Nginx) delante de `everlain-api` y establecer `SECURE_COOKIES=true` y `TRUST_PROXY=true` en `.env`.
+- **HTTPS / Producción (acceso remoto desde GitHub Pages u otro dominio):**
+  1. Colocar un proxy inverso con TLS (Caddy / Nginx) delante de `everlain-api` (`127.0.0.1:3001`) o exponer la API mediante una VPN autogestionada (WireGuard).
+  2. En `.env` definir:
+     ```env
+     TRUSTED_ORIGINS=http://localhost:5173,http://tauri.localhost,https://tauri.localhost,https://blueisazul.github.io
+     SECURE_COOKIES=true
+     COOKIE_SAME_SITE=none
+     TRUST_PROXY=true
+     ```
+  3. Provisionar la cuenta personal una sola vez (sin escribir contraseñas en archivos versionados):
+     ```powershell
+     $env:EVERLAIN_BOOTSTRAP_USER="Santi"
+     $env:EVERLAIN_BOOTSTRAP_PASSWORD="<tu-contraseña-segura>"
+     npm run bootstrap:user --workspace=@everlain/api
+     ```
+  4. En la interfaz web o de escritorio, abrir **Configuración → Sincronización** y guardar la URL HTTPS de tu API propia. Ver arquitectura completa en [NT-21-REMOTE-ACCESS-AND-LOCAL-MODE.md](../NT-21-REMOTE-ACCESS-AND-LOCAL-MODE.md).

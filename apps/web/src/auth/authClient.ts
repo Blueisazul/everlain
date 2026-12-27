@@ -61,10 +61,14 @@ export async function parseApiJsonResponse<T>(
     trimmed.startsWith('<HTML');
 
   if (looksLikeHtml) {
+    const reason =
+      res.status === 405
+        ? `El servidor estático rechazó la petición POST en ${endpoint} con HTTP 405 (Method Not Allowed) y devolvió HTML.`
+        : `El endpoint ${endpoint} devolvió HTML (HTTP ${res.status}) en lugar de JSON.`;
     throw new EverlainApiError(
       'HTML_RESPONSE',
       res.status,
-      `El endpoint ${endpoint} devolvió HTML (HTTP ${res.status}) en lugar de JSON. Si usas la versión estática (por ejemplo GitHub Pages), no incluye backend propio: configura la URL de tu servidor Everlain API autohospedado en Configuración → Sincronización.`
+      `${reason} GitHub Pages solo aloja la interfaz estática sin backend: puedes usar Everlain 100 % en modo local sin iniciar sesión, o configurar la URL de tu servidor Everlain API autohospedado en Configuración → Sincronización.`
     );
   }
 

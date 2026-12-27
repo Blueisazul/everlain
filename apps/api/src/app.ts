@@ -23,6 +23,7 @@ export interface CreateAppOptions {
   syncStore?: SyncStoreAdapter;
   trustedOrigins?: string[];
   secureCookies?: boolean;
+  cookieSameSite?: 'Lax' | 'None' | 'Strict';
   authRateLimitMax?: number;
 }
 
@@ -35,6 +36,14 @@ export function createEverlainApp(options: CreateAppOptions = {}) {
     (process.env.SECURE_COOKIES !== undefined
       ? process.env.SECURE_COOKIES === 'true'
       : process.env.NODE_ENV === 'production');
+  const envSameSite = (process.env.COOKIE_SAME_SITE ?? '').toLowerCase();
+  const cookieSameSite: 'Lax' | 'None' | 'Strict' =
+    options.cookieSameSite ??
+    (envSameSite === 'none' && secureCookies
+      ? 'None'
+      : envSameSite === 'strict'
+        ? 'Strict'
+        : 'Lax');
   const trustedOrigins = options.trustedOrigins ?? [
     'http://localhost:5173',
     'http://127.0.0.1:5173',
@@ -51,7 +60,7 @@ export function createEverlainApp(options: CreateAppOptions = {}) {
       origin: (origin) => (origin && allowedOriginSet.has(origin.replace(/\/$/, '')) ? origin : ''),
       credentials: true,
       allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-      allowHeaders: ['Content-Type'],
+      allowHeaders: ['Content-Type', 'Accept'],
     })
   );
 
@@ -103,10 +112,18 @@ export function createEverlainApp(options: CreateAppOptions = {}) {
     setCookie(c, SESSION_COOKIE_NAME, token, {
       httpOnly: true,
       secure: secureCookies,
-      sameSite: 'Lax',
+      sameSite: cookieSameSite,
       path: '/',
       // Public/shared device: session cookie without Max-Age (cleared when browser closes)
       ...(deviceMode === 'personal' ? { maxAge: 7 * 24 * 60 * 60 } : {}),
+    });
+  };
+
+  const clearSessionCookie = (c: Context) => {
+    deleteCookie(c, SESSION_COOKIE_NAME, {
+      path: '/',
+      secure: secureCookies,
+      sameSite: cookieSameSite,
     });
   };
 
@@ -181,7 +198,7 @@ export function createEverlainApp(options: CreateAppOptions = {}) {
   app.post('/api/auth/logout', (c) => {
     const token = getCookie(c, SESSION_COOKIE_NAME);
     auth.revokeSessionByToken(token);
-    deleteCookie(c, SESSION_COOKIE_NAME, { path: '/' });
+    clearSessionCookie(c);
     return c.json({ ok: true });
   });
 
@@ -199,7 +216,7 @@ export function createEverlainApp(options: CreateAppOptions = {}) {
     const sessionId = c.req.param('id');
     const revoked = auth.revokeSessionById(verified.user.id, sessionId);
     if (sessionId === verified.session.id) {
-      deleteCookie(c, SESSION_COOKIE_NAME, { path: '/' });
+      clearSessionCookie(c);
     }
     return c.json({ ok: revoked });
   });
@@ -209,7 +226,7 @@ export function createEverlainApp(options: CreateAppOptions = {}) {
     const verified = auth.verifySession(token);
     if (!verified) return c.json({ error: 'No autenticado.' }, 401);
     auth.revokeAllSessions(verified.user.id);
-    deleteCookie(c, SESSION_COOKIE_NAME, { path: '/' });
+    clearSessionCookie(c);
     return c.json({ ok: true });
   });
 

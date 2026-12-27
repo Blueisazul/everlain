@@ -99,10 +99,17 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               role="status"
               className="rounded-md border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950/50 dark:text-amber-200"
             >
-              <div className="font-semibold">Alojamiento estático (GitHub Pages)</div>
+              <div className="font-semibold">Alojamiento estático (GitHub Pages · sin backend)</div>
               <p className="mt-1 text-[11px] leading-relaxed">
-                GitHub Pages solo sirve archivos estáticos y no ejecuta la API de Everlain. Puedes usar Everlain 100% offline sin cuenta, o configurar abajo la URL de tu API Everlain autohospedada.
+                GitHub Pages solo sirve archivos estáticos y responderá HTTP 405 si intentas autenticar sin API. Puedes usar Everlain <strong>100 % en modo local offline sin cuenta</strong>, o indicar abajo la URL HTTPS de tu servidor Everlain API autohospedado.
               </p>
+              <button
+                type="button"
+                onClick={onClose}
+                className="mt-2 rounded border border-amber-400 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100 dark:border-amber-700 dark:bg-slate-900 dark:text-amber-200"
+              >
+                Continuar en modo local (sin cuenta)
+              </button>
             </div>
           )}
 
