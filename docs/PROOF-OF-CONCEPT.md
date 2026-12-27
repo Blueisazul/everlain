@@ -28,7 +28,7 @@ Este documento registra la evidencia verificable de las pruebas de concepto de c
 ## PoC 2 — Escritorio Tauri 2 + WebView2 — VERIFICADA
 
 - **Estado**: **Aprobada** (`cargo check --manifest-path apps/web/src-tauri/Cargo.toml` completado con código de salida `0` en `29.54s` usando `tauri 2.13.1`, `wry 0.58.2`, `webview2-com 0.39.1` sobre `x86_64-pc-windows-msvc`).
-- **Configuración**: identificador fijo `com.everlain.app`, CSP estricta, icono Windows `icons/icon.ico` y `frontendDist: "../dist"`.
+- **Configuración**: identificador fijo `com.everlain.notes`, CSP estricta, icono Windows `icons/icon.ico` y `frontendDist: "../dist"`. Instaladores Windows `.msi` (2.84 MiB) y NSIS (1.95 MiB) generados y perfil WebView2 verificado.
 
 ## PoC 3 — Sincronización bidireccional y resolución de conflictos — VERIFICADA
 

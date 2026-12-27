@@ -15,7 +15,7 @@
 | --- | --- | --- |
 | Arquitecto principal | Coordinación, ADRs, integración, monorepo y verificación final | `docs/ARCHITECTURE.md`, `docs/DECISIONS.md`, `package.json`, `packages/core` |
 | Agente de persistencia y sincronización | RxDB + Dexie (gratuito), esquemas, adaptadores CouchDB/SQLite, push/pull y conflictos | `docs/SYNC.md`, `apps/web/src/db/*`, `apps/api/src/sync/*` |
-| Agente de seguridad | Better Auth, sesiones, cookies, CSRF, rate limiting, modo público/personal y bloqueo | `docs/SECURITY.md`, `apps/api/src/auth/*`, `apps/web/src/auth/*` |
+| Agente de seguridad | `EverlainAuthService`, sesiones, cookies, CSRF, CORS, rate limiting, modo público/personal y bloqueo | `docs/SECURITY.md`, `apps/api/src/auth/*`, `apps/web/src/auth/*` |
 | Agente UX/UI | Diseño compacto tipo Diffchecker, Tailwind CSS, sidebar, editores, tags/filas, WCAG 2.2 AA | `docs/UX.md`, `apps/web/src/components/*` |
 | Agente QA | Pruebas unitarias, integración, persistencia, sincronización y criterios de aceptación | `docs/TESTING.md`, `**/*.test.ts(x)` |
 | Agente de investigación OSS | Auditoría de licencias, versiones estables, mantenimiento y compatibilidad Windows/WebView2 | `docs/DEPENDENCIES.md` |

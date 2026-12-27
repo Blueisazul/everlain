@@ -22,7 +22,7 @@ Categorías → Subcategorías → Notas (contenido obligatorio + comentario opc
 everlain/
 ├── apps/
 │   ├── web/          # Interfaz React + TypeScript + Tailwind CSS + RxDB/Dexie + MiniSearch + PWA + Tauri 2
-│   └── api/          # API propia (Hono + Better Auth + Sync Gateway con adaptadores CouchDB y SQLite)
+│   └── api/          # API propia (Hono + EverlainAuthService en node:sqlite + Sync Gateway CouchDB/SQLite)
 ├── packages/
 │   └── core/         # Esquemas, tipos de dominio, importador delimitado, motor de búsqueda, exportación y contratos de sincronización
 ├── docs/             # Documentación técnica, ADRs, seguridad, sincronización, UX, pruebas y dependencias
