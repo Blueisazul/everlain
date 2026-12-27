@@ -114,10 +114,27 @@ export interface SyncPushResponse {
   serverTime: string;
 }
 
+export type BackupRestoreMode = 'restore_empty' | 'controlled_replace' | 'merge';
+
+export interface EverlainBackupManifest {
+  format: 'everlain-backup';
+  version: 2;
+  appVersion: string;
+  schemaVersion: 1;
+  exportedAt: string;
+  includesDeleted: boolean;
+  counts: {
+    categories: number;
+    subcategories: number;
+    notes: number;
+  };
+}
+
 export interface EverlainBackup {
   format: 'everlain-backup';
-  version: 1;
+  version: 1 | 2;
   exportedAt: string;
+  manifest?: EverlainBackupManifest;
   categories: Category[];
   subcategories: Subcategory[];
   notes: Note[];

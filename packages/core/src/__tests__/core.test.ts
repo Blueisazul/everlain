@@ -175,8 +175,14 @@ describe('@everlain/core — search, display and backup', () => {
 
   it('creates and parses backup bundles cleanly', () => {
     const bundle = createBackupBundle({
-      categories: [{ ...baseMeta, id: 'cat-1', name: 'A', sortOrder: 0 }],
-      subcategories: [{ ...baseMeta, id: 'sub-1', categoryId: 'cat-1', name: 'B', sortOrder: 0 }],
+      categories: [
+        { ...baseMeta, id: 'cat-1', name: 'A', sortOrder: 0 },
+        { ...baseMeta, id: 'cat-2', name: 'B', sortOrder: 1 },
+      ],
+      subcategories: [
+        { ...baseMeta, id: 'sub-1', categoryId: 'cat-1', name: 'Sub A', sortOrder: 0 },
+        { ...baseMeta, id: 'sub-2', categoryId: 'cat-2', name: 'Sub B', sortOrder: 0 },
+      ],
       notes,
     });
     const parsed = parseBackupBundle(JSON.stringify(bundle));

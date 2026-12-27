@@ -4,3 +4,4 @@ export * from './importer.js';
 export * from './search.js';
 export * from './display.js';
 export * from './backup.js';
+export * from './duplicates.js';

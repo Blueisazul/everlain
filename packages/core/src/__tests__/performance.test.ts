@@ -55,7 +55,29 @@ describe('Bloque E — Performance benchmark with 5,000 notes', () => {
     expect(found[0].id).toBe('note-4321');
     expect(searchMs).toBeLessThan(250);
 
-    const bundle = createBackupBundle({ categories: [], subcategories: [], notes });
+    const categories = Array.from({ length: 10 }, (_, i) => ({
+      id: `cat-${i}`,
+      ownerId: 'local',
+      name: `Categoría ${i}`,
+      sortOrder: i,
+      revision: 1,
+      createdAt: now,
+      updatedAt: now,
+      _deleted: false,
+    }));
+    const subcategories = Array.from({ length: 50 }, (_, i) => ({
+      id: `sub-${i}`,
+      ownerId: 'local',
+      categoryId: `cat-${i % 10}`,
+      name: `Subcategoría ${i}`,
+      sortOrder: i,
+      revision: 1,
+      createdAt: now,
+      updatedAt: now,
+      _deleted: false,
+    }));
+
+    const bundle = createBackupBundle({ categories, subcategories, notes });
     const parsed = parseBackupBundle(JSON.stringify(bundle));
     expect(parsed.errors).toHaveLength(0);
     expect(parsed.backup?.notes).toHaveLength(count);
