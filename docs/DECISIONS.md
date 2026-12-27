@@ -64,3 +64,13 @@
 - **Decisión**: Implementar `EverlainAuthService` directamente sobre `node:sqlite` + `node:crypto` con sesiones verificadas en servidor, cookies `HttpOnly`/`Secure`/`SameSite=Lax`, expiración por inactividad y duración máxima, revocación individual/masiva, modo dispositivo público efímero (sin `Max-Age`), protección CSRF por `Origin`/`Sec-Fetch-Site` y rate limiting.
 - **Consecuencias**: Cero errores de compilación nativa en Windows, control exacto de modo público vs personal, coste USD 0 y 100 % código abierto sin proveedores externos.
 
+## ADR-008: Sincronización y respaldo remoto opcional cifrado con GitHub (AES-256-GCM)
+
+- **Estado**: Confirmada (opcional y desactivada por defecto)
+- **Contexto**: El propietario desea poder sincronizar y respaldar sus notas entre dispositivos con coste operativo USD 0 sin necesidad de mantener un servidor propio permanentemente encendido, preservando la privacidad frente al proveedor y sin crear una dependencia obligatoria.
+- **Alternativas consideradas**:
+  - Subir notas en texto plano a un repositorio privado: descartado por exposición de datos ante compromisos del proveedor o del token.
+  - Usar un backend OAuth intermediario comercial: descartado por coste y dependencia de terceros.
+- **Decisión**: Implementar en `@everlain/core` cifrado autenticado `AES-256-GCM` + `PBKDF2-HMAC-SHA256` (600,000 iteraciones, Web Crypto API nativa sin dependencias externas) y un cliente de sincronización sobre la GitHub Git Data API (`force: false`) apuntando a un repositorio privado separado (`everlain-private-data`), manteniendo token y clave de cifrado estrictamente en RAM en Web/PWA (cero `localStorage`) y detección explícita de conflictos sin sobrescritura silenciosa.
+- **Consecuencias**: Everlain sigue funcionando 100 % offline sin GitHub. Los datos remotos viajan cifrados de extremo a cliente con recuperación de snapshots históricos; el usuario es responsable de custodiar su clave de cifrado.
+
