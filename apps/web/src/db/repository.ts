@@ -7,6 +7,7 @@ import {
   type Category,
   type EverlainBackup,
   type Note,
+  type NoteBlockKind,
   type PendingMutation,
   type Subcategory,
   type SyncConflict,
@@ -65,6 +66,7 @@ function toNote(doc: RxNoteDoc): Note {
     content: doc.content,
     comment: doc.comment,
     sortOrder: doc.sortOrder,
+    ...(doc.blockKind ? { blockKind: doc.blockKind } : {}),
     revision: doc.syncRevision,
     createdAt: doc.createdAt,
     updatedAt: doc.updatedAt,
@@ -296,6 +298,7 @@ export class EverlainRepository {
     subcategoryId: string;
     content: string;
     comment?: string;
+    blockKind?: NoteBlockKind;
   }): Promise<Note> {
     const categories = await this.listCategories();
     const subcategories = await this.listSubcategories();
@@ -325,6 +328,7 @@ export class EverlainRepository {
       content: input.content,
       comment: input.comment ?? '',
       sortOrder: existing.length,
+      ...(input.blockKind ? { blockKind: input.blockKind } : {}),
       syncRevision: 0,
       createdAt: now,
       updatedAt: now,
@@ -338,7 +342,13 @@ export class EverlainRepository {
 
   async updateNote(
     id: string,
-    patch: { content?: string; comment?: string; subcategoryId?: string }
+    patch: {
+      content?: string;
+      comment?: string;
+      subcategoryId?: string;
+      blockKind?: NoteBlockKind;
+      sortOrder?: number;
+    }
   ): Promise<Note> {
     const doc = await this.db.notes.findOne(id).exec();
     if (!doc) throw new Error('Nota no encontrada.');
@@ -346,6 +356,8 @@ export class EverlainRepository {
     const nextSubcategoryId = patch.subcategoryId ?? current.subcategoryId;
     const nextContent = patch.content !== undefined ? patch.content : current.content;
     const nextComment = patch.comment !== undefined ? patch.comment : current.comment;
+    const nextBlockKind = patch.blockKind !== undefined ? patch.blockKind : current.blockKind;
+    const nextSortOrder = patch.sortOrder !== undefined ? patch.sortOrder : current.sortOrder;
 
     const categories = await this.listCategories();
     const subcategories = await this.listSubcategories();
@@ -372,11 +384,27 @@ export class EverlainRepository {
       subcategoryId: nextSubcategoryId,
       content: nextContent,
       comment: nextComment,
+      sortOrder: nextSortOrder,
+      ...(nextBlockKind ? { blockKind: nextBlockKind } : {}),
       updatedAt,
     });
     const entity = toNote((await this.db.notes.findOne(id).exec())!.toJSON());
     await this.enqueueMutation('notes', entity, current.syncRevision);
     return entity;
+  }
+
+  async updateNoteSortOrders(patches: Array<{ noteId: string; sortOrder: number }>): Promise<void> {
+    for (const patch of patches) {
+      const doc = await this.db.notes.findOne(patch.noteId).exec();
+      if (!doc) continue;
+      const current = doc.toJSON();
+      await doc.incrementalPatch({
+        sortOrder: patch.sortOrder,
+        updatedAt: new Date().toISOString(),
+      });
+      const entity = toNote((await this.db.notes.findOne(patch.noteId).exec())!.toJSON());
+      await this.enqueueMutation('notes', entity, current.syncRevision);
+    }
   }
 
   async deleteNote(id: string): Promise<void> {
@@ -736,6 +764,7 @@ export class EverlainRepository {
         content: n.content,
         comment: n.comment,
         sortOrder: n.sortOrder,
+        ...(n.blockKind ? { blockKind: n.blockKind } : {}),
         syncRevision: n.revision,
         createdAt: n.createdAt,
         updatedAt: n.updatedAt,

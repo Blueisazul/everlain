@@ -112,16 +112,23 @@ export function createEverlainApp(options: CreateAppOptions = {}) {
 
   // Auth routes
   app.post('/api/auth/register', async (c) => {
+    let body: {
+      email?: string;
+      identifier?: string;
+      password?: string;
+      name?: string;
+      deviceMode?: DeviceMode;
+    };
     try {
-      const body = (await c.req.json()) as {
-        email?: string;
-        password?: string;
-        name?: string;
-        deviceMode?: DeviceMode;
-      };
+      body = (await c.req.json()) as typeof body;
+    } catch {
+      return c.json({ error: 'Cuerpo JSON inválido en la solicitud de registro.' }, 400);
+    }
+
+    try {
       const deviceMode: DeviceMode = body.deviceMode === 'public' ? 'public' : 'personal';
       const { user, session, token } = auth.register({
-        email: body.email ?? '',
+        email: body.email ?? body.identifier ?? '',
         password: body.password ?? '',
         name: body.name ?? '',
         deviceMode,
@@ -129,20 +136,29 @@ export function createEverlainApp(options: CreateAppOptions = {}) {
       applySessionCookie(c, token, deviceMode);
       return c.json({ authenticated: true, user, session }, 201);
     } catch (err) {
-      return c.json({ error: err instanceof Error ? err.message : 'Error al registrar.' }, 400);
+      const message = err instanceof Error ? err.message : 'Error al registrar.';
+      const status = message.includes('Ya existe una cuenta') ? 409 : 400;
+      return c.json({ error: message }, status);
     }
   });
 
   app.post('/api/auth/login', async (c) => {
+    let body: {
+      email?: string;
+      identifier?: string;
+      password?: string;
+      deviceMode?: DeviceMode;
+    };
     try {
-      const body = (await c.req.json()) as {
-        email?: string;
-        password?: string;
-        deviceMode?: DeviceMode;
-      };
+      body = (await c.req.json()) as typeof body;
+    } catch {
+      return c.json({ error: 'Cuerpo JSON inválido en la solicitud de inicio de sesión.' }, 400);
+    }
+
+    try {
       const deviceMode: DeviceMode = body.deviceMode === 'public' ? 'public' : 'personal';
       const { user, session, token } = auth.login({
-        email: body.email ?? '',
+        email: body.email ?? body.identifier ?? '',
         password: body.password ?? '',
         deviceMode,
       });
@@ -254,6 +270,27 @@ export function createEverlainApp(options: CreateAppOptions = {}) {
       results,
       serverTime: new Date().toISOString(),
     });
+  });
+
+  // Strict JSON responses for unknown endpoints and unhandled errors (never HTML)
+  app.notFound((c) => {
+    return c.json(
+      {
+        error: `Endpoint de API no encontrado (${c.req.method} ${c.req.path}).`,
+        code: 'ENDPOINT_NOT_FOUND',
+      },
+      404
+    );
+  });
+
+  app.onError((err, c) => {
+    return c.json(
+      {
+        error: err instanceof Error ? err.message : 'Error interno del servidor.',
+        code: 'INTERNAL_SERVER_ERROR',
+      },
+      500
+    );
   });
 
   return { app, auth, syncStore };

@@ -6,6 +6,7 @@ import type {
   SyncPushResponse,
 } from '@everlain/core';
 import type { EverlainRepository } from '../db/repository';
+import { EverlainApiError, parseApiJsonResponse } from '../auth/authClient';
 
 export type SyncState = 'idle' | 'syncing' | 'offline' | 'error' | 'conflicts';
 
@@ -36,29 +37,47 @@ export class HttpSyncTransport implements SyncTransport {
   constructor(private readonly baseUrl = '') {}
 
   async pull(checkpoints: Partial<Record<SyncEntityType, number>>): Promise<SyncPullResponse> {
-    const res = await fetch(`${this.baseUrl}/api/sync/pull`, {
+    const endpoint = `${this.baseUrl}/api/sync/pull`;
+    const res = await fetch(endpoint, {
       method: 'POST',
       credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify({ checkpoints, limit: 200 }),
     });
-    if (!res.ok) {
-      throw new SyncHttpError(res.status, `Error al descargar cambios (${res.status})`);
+    try {
+      return await parseApiJsonResponse<SyncPullResponse>(
+        res,
+        endpoint,
+        `Error al descargar cambios (${res.status})`
+      );
+    } catch (err) {
+      if (err instanceof EverlainApiError) {
+        throw new SyncHttpError(err.status, err.message);
+      }
+      throw err;
     }
-    return (await res.json()) as SyncPullResponse;
   }
 
   async push(mutations: SyncPushItem[]): Promise<SyncPushResponse> {
-    const res = await fetch(`${this.baseUrl}/api/sync/push`, {
+    const endpoint = `${this.baseUrl}/api/sync/push`;
+    const res = await fetch(endpoint, {
       method: 'POST',
       credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify({ mutations }),
     });
-    if (!res.ok) {
-      throw new SyncHttpError(res.status, `Error al enviar cambios (${res.status})`);
+    try {
+      return await parseApiJsonResponse<SyncPushResponse>(
+        res,
+        endpoint,
+        `Error al enviar cambios (${res.status})`
+      );
+    } catch (err) {
+      if (err instanceof EverlainApiError) {
+        throw new SyncHttpError(err.status, err.message);
+      }
+      throw err;
     }
-    return (await res.json()) as SyncPushResponse;
   }
 }
 

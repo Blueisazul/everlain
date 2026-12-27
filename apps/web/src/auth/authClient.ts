@@ -4,6 +4,7 @@ export interface AuthUser {
   id: string;
   email: string;
   name: string;
+  mustChangePassword?: boolean;
 }
 
 export interface AuthSessionInfo {
@@ -21,12 +22,117 @@ export interface AuthMeResponse {
   session: AuthSessionInfo | null;
 }
 
+export type ApiErrorCode =
+  | 'HTML_RESPONSE'
+  | 'API_UNREACHABLE'
+  | 'ENDPOINT_NOT_FOUND'
+  | 'INVALID_JSON'
+  | 'HTTP_ERROR';
+
+export class EverlainApiError extends Error {
+  constructor(
+    public readonly code: ApiErrorCode,
+    public readonly status: number,
+    message: string
+  ) {
+    super(message);
+    this.name = 'EverlainApiError';
+  }
+}
+
+/**
+ * Validates Content-Type and HTTP status before parsing JSON so static HTML pages
+ * (such as GitHub Pages 404 or SPA fallbacks) produce an actionable diagnostic error
+ * instead of `Unexpected token '<', "<html>..." is not valid JSON`.
+ */
+export async function parseApiJsonResponse<T>(
+  res: Response,
+  endpoint: string,
+  fallbackError: string
+): Promise<T> {
+  const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
+  const rawText = await res.text();
+  const trimmed = rawText.trimStart();
+  const looksLikeHtml =
+    contentType.includes('text/html') ||
+    trimmed.startsWith('<!doctype') ||
+    trimmed.startsWith('<!DOCTYPE') ||
+    trimmed.startsWith('<html') ||
+    trimmed.startsWith('<HTML');
+
+  if (looksLikeHtml) {
+    throw new EverlainApiError(
+      'HTML_RESPONSE',
+      res.status,
+      `El endpoint ${endpoint} devolvió HTML (HTTP ${res.status}) en lugar de JSON. Si usas la versión estática (por ejemplo GitHub Pages), no incluye backend propio: configura la URL de tu servidor Everlain API autohospedado en Configuración → Sincronización.`
+    );
+  }
+
+  let parsed: (T & { error?: string }) | null = null;
+  if (trimmed.length > 0) {
+    if (!contentType.includes('application/json') && !trimmed.startsWith('{') && !trimmed.startsWith('[')) {
+      throw new EverlainApiError(
+        'INVALID_JSON',
+        res.status,
+        `Respuesta inesperada de la API en ${endpoint} (HTTP ${res.status}, tipo "${contentType || 'desconocido'}").`
+      );
+    }
+    try {
+      parsed = JSON.parse(rawText) as T & { error?: string };
+    } catch {
+      throw new EverlainApiError(
+        'INVALID_JSON',
+        res.status,
+        `La API devolvió un cuerpo JSON inválido en ${endpoint} (HTTP ${res.status}).`
+      );
+    }
+  }
+
+  if (!res.ok) {
+    if (res.status === 404) {
+      throw new EverlainApiError(
+        'ENDPOINT_NOT_FOUND',
+        404,
+        parsed?.error ?? `Endpoint de autenticación no encontrado (${endpoint}). Verifica la URL de tu API Everlain.`
+      );
+    }
+    throw new EverlainApiError('HTTP_ERROR', res.status, parsed?.error ?? fallbackError);
+  }
+
+  if (parsed === null) {
+    throw new EverlainApiError(
+      'INVALID_JSON',
+      res.status,
+      `La API respondió sin contenido JSON en ${endpoint}.`
+    );
+  }
+
+  return parsed;
+}
+
+async function safeFetch(url: string, init: RequestInit): Promise<Response> {
+  try {
+    return await fetch(url, init);
+  } catch {
+    throw new EverlainApiError(
+      'API_UNREACHABLE',
+      0,
+      `No se pudo conectar con la API de Everlain (${url}). Comprueba que tu servidor autohospedado esté encendido y accesible, o continúa trabajando 100% offline.`
+    );
+  }
+}
+
 export class EverlainAuthClient {
   constructor(private readonly baseUrl = '') {}
 
+  getBaseUrl(): string {
+    return this.baseUrl;
+  }
+
   async getSession(): Promise<AuthMeResponse> {
     try {
-      const res = await fetch(`${this.baseUrl}/api/auth/me`, {
+      const endpoint = `${this.baseUrl}/api/auth/me`;
+      const res = await fetch(endpoint, {
         method: 'GET',
         credentials: 'include',
         cache: 'no-store',
@@ -34,7 +140,11 @@ export class EverlainAuthClient {
       if (!res.ok) {
         return { authenticated: false, user: null, session: null };
       }
-      return (await res.json()) as AuthMeResponse;
+      return await parseApiJsonResponse<AuthMeResponse>(
+        res,
+        endpoint,
+        'No se pudo verificar la sesión.'
+      );
     } catch {
       return { authenticated: false, user: null, session: null };
     }
@@ -46,17 +156,18 @@ export class EverlainAuthClient {
     name: string;
     deviceMode: DeviceMode;
   }): Promise<AuthMeResponse> {
-    const res = await fetch(`${this.baseUrl}/api/auth/register`, {
+    const endpoint = `${this.baseUrl}/api/auth/register`;
+    const res = await safeFetch(endpoint, {
       method: 'POST',
       credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify(input),
     });
-    const body = (await res.json()) as AuthMeResponse & { error?: string };
-    if (!res.ok) {
-      throw new Error(body.error ?? 'Error al registrar cuenta.');
-    }
-    return body;
+    return await parseApiJsonResponse<AuthMeResponse>(
+      res,
+      endpoint,
+      'Error al registrar la cuenta.'
+    );
   }
 
   async signIn(input: {
@@ -64,46 +175,60 @@ export class EverlainAuthClient {
     password: string;
     deviceMode: DeviceMode;
   }): Promise<AuthMeResponse> {
-    const res = await fetch(`${this.baseUrl}/api/auth/login`, {
+    const endpoint = `${this.baseUrl}/api/auth/login`;
+    const res = await safeFetch(endpoint, {
       method: 'POST',
       credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify(input),
     });
-    const body = (await res.json()) as AuthMeResponse & { error?: string };
-    if (!res.ok) {
-      throw new Error(body.error ?? 'Credenciales inválidas.');
-    }
-    return body;
+    return await parseApiJsonResponse<AuthMeResponse>(
+      res,
+      endpoint,
+      'Credenciales inválidas.'
+    );
   }
 
   async signOut(): Promise<void> {
-    await fetch(`${this.baseUrl}/api/auth/logout`, {
-      method: 'POST',
-      credentials: 'include',
-    });
+    try {
+      await fetch(`${this.baseUrl}/api/auth/logout`, {
+        method: 'POST',
+        credentials: 'include',
+      });
+    } catch {
+      // Allow local sign-out even if API is currently unreachable
+    }
   }
 
   async listSessions(): Promise<AuthSessionInfo[]> {
-    const res = await fetch(`${this.baseUrl}/api/auth/sessions`, {
-      method: 'GET',
-      credentials: 'include',
-      cache: 'no-store',
-    });
-    if (!res.ok) return [];
-    const body = (await res.json()) as { sessions: AuthSessionInfo[] };
-    return body.sessions;
+    try {
+      const endpoint = `${this.baseUrl}/api/auth/sessions`;
+      const res = await fetch(endpoint, {
+        method: 'GET',
+        credentials: 'include',
+        cache: 'no-store',
+      });
+      if (!res.ok) return [];
+      const body = await parseApiJsonResponse<{ sessions: AuthSessionInfo[] }>(
+        res,
+        endpoint,
+        'No se pudieron consultar las sesiones.'
+      );
+      return body.sessions;
+    } catch {
+      return [];
+    }
   }
 
   async revokeSession(sessionId: string): Promise<void> {
-    await fetch(`${this.baseUrl}/api/auth/sessions/${encodeURIComponent(sessionId)}`, {
+    await safeFetch(`${this.baseUrl}/api/auth/sessions/${encodeURIComponent(sessionId)}`, {
       method: 'DELETE',
       credentials: 'include',
     });
   }
 
   async revokeAllSessions(): Promise<void> {
-    await fetch(`${this.baseUrl}/api/auth/sessions/revoke-all`, {
+    await safeFetch(`${this.baseUrl}/api/auth/sessions/revoke-all`, {
       method: 'POST',
       credentials: 'include',
     });

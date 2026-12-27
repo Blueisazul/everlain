@@ -2,7 +2,9 @@ export type SyncEntityType = 'categories' | 'subcategories' | 'notes';
 
 export type DeviceMode = 'personal' | 'public';
 
-export type ViewMode = 'auto' | 'compact' | 'rows';
+export type ViewMode = 'auto' | 'compact' | 'rows' | 'document';
+
+export type NoteBlockKind = 'structured' | 'freeform';
 
 export interface BaseEntity {
   id: string;
@@ -30,6 +32,7 @@ export interface Note extends BaseEntity {
   content: string;
   comment: string;
   sortOrder: number;
+  blockKind?: NoteBlockKind;
 }
 
 export type SyncDocument = Category | Subcategory | Note;
