@@ -1,7 +1,9 @@
 import {
+  validateBackupIntegrity,
   validateCategoryInput,
   validateNoteInput,
   validateSubcategoryInput,
+  type BackupRestoreMode,
   type Category,
   type EverlainBackup,
   type Note,
@@ -453,18 +455,248 @@ export class EverlainRepository {
     await doc.incrementalPatch({ resolved: true });
   }
 
-  async restoreBackup(backup: EverlainBackup): Promise<void> {
-    for (const cat of backup.categories) {
-      await this.upsertRawEntity('categories', { ...cat, ownerId: this.ownerId });
-      await this.enqueueMutation('categories', { ...cat, ownerId: this.ownerId }, cat.revision);
+  async listTrash(): Promise<{
+    categories: Category[];
+    subcategories: Subcategory[];
+    notes: Note[];
+  }> {
+    const [cats, subs, notes] = await Promise.all([
+      this.listCategories(true),
+      this.listSubcategories(true),
+      this.listNotes(true),
+    ]);
+    return {
+      categories: cats.filter((c) => c._deleted),
+      subcategories: subs.filter((s) => s._deleted),
+      notes: notes.filter((n) => n._deleted),
+    };
+  }
+
+  async getDeleteImpact(
+    type: 'category' | 'subcategory' | 'note',
+    id: string
+  ): Promise<{ subcategoriesAffected: number; notesAffected: number }> {
+    if (type === 'note') {
+      return { subcategoriesAffected: 0, notesAffected: 1 };
     }
-    for (const sub of backup.subcategories) {
-      await this.upsertRawEntity('subcategories', { ...sub, ownerId: this.ownerId });
-      await this.enqueueMutation('subcategories', { ...sub, ownerId: this.ownerId }, sub.revision);
+    if (type === 'subcategory') {
+      const notes = (await this.listNotes()).filter((n) => n.subcategoryId === id);
+      return { subcategoriesAffected: 1, notesAffected: notes.length };
     }
-    for (const note of backup.notes) {
-      await this.upsertRawEntity('notes', { ...note, ownerId: this.ownerId });
-      await this.enqueueMutation('notes', { ...note, ownerId: this.ownerId }, note.revision);
+    const subs = (await this.listSubcategories()).filter((s) => s.categoryId === id);
+    const notes = (await this.listNotes()).filter((n) => n.categoryId === id);
+    return { subcategoriesAffected: subs.length, notesAffected: notes.length };
+  }
+
+  async restoreCategory(id: string, restoreChildren = true): Promise<void> {
+    const doc = await this.db.categories.findOne(id).exec();
+    if (!doc) return;
+    const current = doc.toJSON();
+    const updatedAt = new Date().toISOString();
+    await doc.incrementalPatch({ isDeleted: false, updatedAt });
+    const entity = toCategory((await this.db.categories.findOne(id).exec())!.toJSON());
+    await this.enqueueMutation('categories', entity, current.syncRevision);
+
+    if (restoreChildren) {
+      const subs = (await this.listSubcategories(true)).filter(
+        (s) => s.categoryId === id && s._deleted
+      );
+      for (const sub of subs) {
+        await this.restoreSubcategory(sub.id, true);
+      }
+    }
+  }
+
+  async restoreSubcategory(id: string, restoreChildren = true): Promise<void> {
+    const doc = await this.db.subcategories.findOne(id).exec();
+    if (!doc) return;
+    const current = doc.toJSON();
+    // Ensure parent category is also active
+    const parentCat = await this.db.categories.findOne(current.categoryId).exec();
+    if (parentCat && parentCat.toJSON().isDeleted) {
+      await this.restoreCategory(current.categoryId, false);
+    }
+
+    const updatedAt = new Date().toISOString();
+    await doc.incrementalPatch({ isDeleted: false, updatedAt });
+    const entity = toSubcategory((await this.db.subcategories.findOne(id).exec())!.toJSON());
+    await this.enqueueMutation('subcategories', entity, current.syncRevision);
+
+    if (restoreChildren) {
+      const childNotes = (await this.listNotes(true)).filter(
+        (n) => n.subcategoryId === id && n._deleted
+      );
+      for (const note of childNotes) {
+        await this.restoreNote(note.id);
+      }
+    }
+  }
+
+  async restoreNote(id: string): Promise<void> {
+    const doc = await this.db.notes.findOne(id).exec();
+    if (!doc) return;
+    const current = doc.toJSON();
+    const parentSub = await this.db.subcategories.findOne(current.subcategoryId).exec();
+    if (parentSub && parentSub.toJSON().isDeleted) {
+      await this.restoreSubcategory(current.subcategoryId, false);
+    }
+    const updatedAt = new Date().toISOString();
+    await doc.incrementalPatch({ isDeleted: false, updatedAt });
+    const entity = toNote((await this.db.notes.findOne(id).exec())!.toJSON());
+    await this.enqueueMutation('notes', entity, current.syncRevision);
+  }
+
+  async permanentlyDeleteNote(id: string): Promise<void> {
+    const doc = await this.db.notes.findOne(id).exec();
+    if (doc && doc.toJSON().isDeleted) {
+      await doc.remove();
+      await this.clearPendingMutation('notes', id);
+    }
+  }
+
+  async emptyTrash(): Promise<void> {
+    const [noteDocs, subDocs, catDocs] = await Promise.all([
+      this.db.notes.find().exec(),
+      this.db.subcategories.find().exec(),
+      this.db.categories.find().exec(),
+    ]);
+    for (const d of noteDocs) {
+      if (d.toJSON().isDeleted) await d.remove();
+    }
+    for (const d of subDocs) {
+      if (d.toJSON().isDeleted) await d.remove();
+    }
+    for (const d of catDocs) {
+      if (d.toJSON().isDeleted) await d.remove();
+    }
+  }
+
+  async moveNotes(noteIds: string[], targetSubcategoryId: string): Promise<void> {
+    for (const id of noteIds) {
+      await this.updateNote(id, { subcategoryId: targetSubcategoryId });
+    }
+  }
+
+  /**
+   * Transactional structural backup restoration with pre-write integrity validation
+   * and automatic rollback on failure.
+   */
+  async restoreBackup(
+    backup: EverlainBackup,
+    options: {
+      mode?: BackupRestoreMode;
+      confirmReplace?: boolean;
+      /** Internal test hook to simulate mid-write failure and verify rollback */
+      _failAtNoteIndex?: number;
+    } = {}
+  ): Promise<{
+    addedCategories: number;
+    addedSubcategories: number;
+    addedNotes: number;
+    skippedExisting: number;
+  }> {
+    const mode: BackupRestoreMode = options.mode ?? 'merge';
+    const integrity = validateBackupIntegrity(backup);
+    if (!integrity.valid) {
+      throw new Error(`Respaldo inválido: ${integrity.errors.join(' ')}`);
+    }
+
+    const activeNotes = await this.listNotes();
+    if (mode === 'restore_empty' && activeNotes.length > 0) {
+      throw new Error(
+        'La base actual ya contiene notas. Selecciona modo "Combinar" o "Restauración controlada".'
+      );
+    }
+    if (mode === 'controlled_replace' && !options.confirmReplace) {
+      throw new Error(
+        'La restauración controlada requiere confirmación explícita antes de reemplazar los datos existentes.'
+      );
+    }
+
+    // 1. Capture full pre-import snapshot for atomic rollback
+    const [snapCats, snapSubs, snapNotes, snapPending] = await Promise.all([
+      this.db.categories.find().exec().then((docs) => docs.map((d) => ({ ...d.toJSON() }))),
+      this.db.subcategories.find().exec().then((docs) => docs.map((d) => ({ ...d.toJSON() }))),
+      this.db.notes.find().exec().then((docs) => docs.map((d) => ({ ...d.toJSON() }))),
+      this.db.pending_mutations.find().exec().then((docs) => docs.map((d) => ({ ...d.toJSON() }))),
+    ]);
+
+    const existingCatIds = new Set(snapCats.filter((c) => !c.isDeleted).map((c) => c.id));
+    const existingSubIds = new Set(snapSubs.filter((s) => !s.isDeleted).map((s) => s.id));
+    const existingNoteIds = new Set(snapNotes.filter((n) => !n.isDeleted).map((n) => n.id));
+
+    const clearAllCollections = async () => {
+      const [cDocs, sDocs, nDocs, pDocs] = await Promise.all([
+        this.db.categories.find().exec(),
+        this.db.subcategories.find().exec(),
+        this.db.notes.find().exec(),
+        this.db.pending_mutations.find().exec(),
+      ]);
+      for (const d of nDocs) await d.remove();
+      for (const d of sDocs) await d.remove();
+      for (const d of cDocs) await d.remove();
+      for (const d of pDocs) await d.remove();
+    };
+
+    const rollback = async () => {
+      await clearAllCollections();
+      for (const c of snapCats) await this.db.categories.upsert(c);
+      for (const s of snapSubs) await this.db.subcategories.upsert(s);
+      for (const n of snapNotes) await this.db.notes.upsert(n);
+      for (const p of snapPending) await this.db.pending_mutations.upsert(p);
+    };
+
+    let addedCategories = 0;
+    let addedSubcategories = 0;
+    let addedNotes = 0;
+    let skippedExisting = 0;
+
+    try {
+      if (mode === 'restore_empty' || mode === 'controlled_replace') {
+        await clearAllCollections();
+      }
+
+      for (const cat of backup.categories) {
+        if (mode === 'merge' && existingCatIds.has(cat.id)) {
+          skippedExisting += 1;
+          continue;
+        }
+        const entity: Category = { ...cat, ownerId: this.ownerId };
+        await this.upsertRawEntity('categories', entity);
+        await this.enqueueMutation('categories', entity, 0);
+        addedCategories += 1;
+      }
+
+      for (const sub of backup.subcategories) {
+        if (mode === 'merge' && existingSubIds.has(sub.id)) {
+          skippedExisting += 1;
+          continue;
+        }
+        const entity: Subcategory = { ...sub, ownerId: this.ownerId };
+        await this.upsertRawEntity('subcategories', entity);
+        await this.enqueueMutation('subcategories', entity, 0);
+        addedSubcategories += 1;
+      }
+
+      for (let i = 0; i < backup.notes.length; i += 1) {
+        if (options._failAtNoteIndex !== undefined && i === options._failAtNoteIndex) {
+          throw new Error('Error simulado durante la escritura transaccional de respaldo.');
+        }
+        const note = backup.notes[i];
+        if (mode === 'merge' && existingNoteIds.has(note.id)) {
+          skippedExisting += 1;
+          continue;
+        }
+        const entity: Note = { ...note, ownerId: this.ownerId };
+        await this.upsertRawEntity('notes', entity);
+        await this.enqueueMutation('notes', entity, 0);
+        addedNotes += 1;
+      }
+
+      return { addedCategories, addedSubcategories, addedNotes, skippedExisting };
+    } catch (err) {
+      await rollback();
+      throw err;
     }
   }
 
