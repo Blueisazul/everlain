@@ -1,0 +1,13 @@
+node_modules/
+dist/
+build/
+coverage/
+*.db
+*.db-shm
+*.db-wal
+.env
+.env.local
+apps/web/src-tauri/target/
+apps/web/src-tauri/gen/
+.DS_Store
+Thumbs.db
