@@ -3,6 +3,7 @@ import { LogOut, Server, Shield, ShieldAlert, Trash2, X } from 'lucide-react';
 import type { DeviceMode } from '@everlain/core';
 import type { AuthSessionInfo, AuthUser, EverlainAuthClient } from '../auth/authClient';
 import { isStaticGitHubPagesHost } from '../config/apiBaseUrl';
+import { EverlainLogo } from './EverlainLogo';
 
 interface AuthModalProps {
   authClient: EverlainAuthClient;
@@ -76,6 +77,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-lg border border-slate-200 bg-white shadow-xl dark:border-slate-800 dark:bg-slate-900">
         <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3 dark:border-slate-800">
           <div className="flex items-center gap-2">
+            <EverlainLogo size={20} decorative />
             <Shield className="h-4 w-4 text-emerald-600" />
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
               {user ? 'Cuenta y sesiones activas' : 'Sincronización y cuenta propia'}
