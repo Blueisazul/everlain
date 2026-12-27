@@ -10,7 +10,7 @@
 | ID | Criterio | Evidencia requerida | Estado |
 | --- | --- | --- | --- |
 | **RC1-01** | **TypeScript y Build Web/PWA limpios** | `npm run typecheck` y `npm run build` salen con código `0`, sin advertencias de chunks >500 kB y con SW `NetworkOnly` en `/api/*`. | **Verified** |
-| **RC1-02** | **Suite de pruebas unitarias, integración, UI y rendimiento** | 100 % de pruebas aprobadas en `@everlain/core` (12/12, incl. 5,000 notas), `@everlain/web` (10/10, incl. `LockScreen`, `ImporterModal`, `CollectionEditor`, `ConflictModal`, `apiBaseUrl`) y `@everlain/api` (9/9, seguridad + CouchDB mock). | **Verified (31/31)** |
+| **RC1-02** | **Suite de pruebas unitarias, integración, UI y rendimiento** | 100 % de pruebas aprobadas en `@everlain/core` (18/18, incl. 5,000 notas y backup v2), `@everlain/web` (18/18, incl. rollback, papelera y modales UX-01..05) y `@everlain/api` (9/9 + suite live CouchDB 3.4 en CI). | **Verified (45/45 + CI CouchDB)** |
 | **RC1-03** | **Conectividad Tauri Desktop ↔ API** | URL base de API configurable (`VITE_API_BASE_URL` + defecto `http://127.0.0.1:3001` en `tauri.localhost`) y CSRF/CORS compatibles con WebView2. | **Verified (unit/API)** |
 | **RC1-04** | **Bloqueo local con PIN real** | PIN configurable guardado solo como hash salado en modo personal; `LockScreen` rechaza PIN incorrecto y desbloquea solo con coincidencia. | **Verified** |
 | **RC1-05** | **Privacidad estricta en modo público (Regla 5)** | Sincronización de `deviceMode` desde sesión del servidor al recargar, recreación de `syncRef`, limpieza de estado UI/storage en logout y auto-revocación. | **Verified** |
