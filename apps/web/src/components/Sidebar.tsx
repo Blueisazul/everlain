@@ -27,6 +27,7 @@ interface SidebarProps {
   onCreateSubcategory: (categoryId: string, name: string) => Promise<void>;
   onUpdateSubcategory: (id: string, name: string) => Promise<void>;
   onDeleteSubcategory: (id: string) => Promise<void>;
+  dbReady?: boolean;
   mobileOpen: boolean;
   onCloseMobile: () => void;
 }
@@ -46,6 +47,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onCreateSubcategory,
   onUpdateSubcategory,
   onDeleteSubcategory,
+  dbReady = true,
   mobileOpen,
   onCloseMobile,
 }) => {
@@ -57,23 +59,40 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [editingCatName, setEditingCatName] = useState('');
   const [editingSubId, setEditingSubId] = useState<string | null>(null);
   const [editingSubName, setEditingSubName] = useState('');
+  const [sidebarError, setSidebarError] = useState<string | null>(null);
 
   const isExpanded = (catId: string) => expanded[catId] ?? true;
 
   const handleAddCategory = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newCatName.trim()) return;
-    await onCreateCategory(newCatName.trim());
-    setNewCatName('');
+    setSidebarError(null);
+    const trimmed = newCatName.trim();
+    if (!trimmed) return;
+    if (!dbReady) {
+      setSidebarError('Inicializando almacenamiento local, intenta de nuevo en un instante.');
+      return;
+    }
+    try {
+      await onCreateCategory(trimmed);
+      setNewCatName('');
+    } catch (err) {
+      setSidebarError(err instanceof Error ? err.message : 'No se pudo crear la categoría.');
+    }
   };
 
   const handleAddSubcategory = async (e: React.FormEvent, categoryId: string) => {
     e.preventDefault();
-    if (!newSubName.trim()) return;
-    await onCreateSubcategory(categoryId, newSubName.trim());
-    setNewSubName('');
-    setAddingSubFor(null);
-    setExpanded((prev) => ({ ...prev, [categoryId]: true }));
+    setSidebarError(null);
+    const trimmed = newSubName.trim();
+    if (!trimmed) return;
+    try {
+      await onCreateSubcategory(categoryId, trimmed);
+      setNewSubName('');
+      setAddingSubFor(null);
+      setExpanded((prev) => ({ ...prev, [categoryId]: true }));
+    } catch (err) {
+      setSidebarError(err instanceof Error ? err.message : 'No se pudo crear la subcategoría.');
+    }
   };
 
   const content = (
@@ -321,21 +340,28 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       <form
         onSubmit={(e) => void handleAddCategory(e)}
-        className="border-t border-slate-200 p-2.5 dark:border-slate-800"
+        className="space-y-1.5 border-t border-slate-200 p-2.5 dark:border-slate-800"
       >
+        {sidebarError && (
+          <p role="alert" className="rounded bg-rose-50 px-2 py-1 text-[11px] text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">
+            {sidebarError}
+          </p>
+        )}
         <div className="flex items-center gap-1.5">
           <input
             type="text"
             value={newCatName}
+            disabled={!dbReady}
             onChange={(e) => setNewCatName(e.target.value)}
-            placeholder="Nueva categoría..."
+            placeholder={dbReady ? 'Nueva categoría...' : 'Cargando base local...'}
             aria-label="Nombre de nueva categoría"
-            className="w-full rounded-md border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:bg-white dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+            className="w-full rounded-md border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:bg-white disabled:opacity-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
           />
           <button
             type="submit"
-            disabled={!newCatName.trim()}
+            disabled={!dbReady || !newCatName.trim()}
             aria-label="Crear categoría"
+            title="Crear categoría"
             className="inline-flex shrink-0 items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-40"
           >
             <FolderPlus className="h-3.5 w-3.5" />

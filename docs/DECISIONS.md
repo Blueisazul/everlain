@@ -74,3 +74,10 @@
 - **Decisión**: Implementar en `@everlain/core` cifrado autenticado `AES-256-GCM` + `PBKDF2-HMAC-SHA256` (600,000 iteraciones, Web Crypto API nativa sin dependencias externas) y un cliente de sincronización sobre la GitHub Git Data API (`force: false`) apuntando a un repositorio privado separado (`everlain-private-data`), manteniendo token y clave de cifrado estrictamente en RAM en Web/PWA (cero `localStorage`) y detección explícita de conflictos sin sobrescritura silenciosa.
 - **Consecuencias**: Everlain sigue funcionando 100 % offline sin GitHub. Los datos remotos viajan cifrados de extremo a cliente con recuperación de snapshots históricos; el usuario es responsable de custodiar su clave de cifrado.
 
+## ADR-009: Everlain Personal Edition (acceso local inmediato sin servidor obligatorio)
+
+- **Estado**: Confirmada
+- **Contexto**: En uso personal individual, bloquear el arranque esperando una API de autenticación (`apps/api`) y exponer el login de servidor (`Santi`) en la barra principal generaba fricción y errores HTTP 405 en alojamiento estático.
+- **Decisión**: Convertir la experiencia predeterminada en **Personal Edition** (identidad local persistente inmediata en RxDB/Dexie, bloqueo PIN local en la barra superior y sincronización cifrada opcional con GitHub en primer plano dentro de Configuración), desacoplando la API multiusuario (`apps/api` + `AuthModal`) como opción avanzada sin eliminar código reutilizable.
+- **Consecuencias**: Arranque instantáneo 100 % offline, cero errores de red por defecto y preservación total del módulo de servidor para una futura edición multiusuario.
+

@@ -15,6 +15,7 @@ import {
   Layers,
   LayoutGrid,
   List,
+  Lock,
   Menu,
   Plus,
   RefreshCw,
@@ -24,7 +25,6 @@ import {
   Sparkles,
   Square,
   Trash2,
-  User,
 } from 'lucide-react';
 import {
   createBackupBundle,
@@ -166,6 +166,7 @@ export function App() {
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
 
   const [locked, setLocked] = useState(false);
+  const [dbReady, setDbReady] = useState(false);
   const [pinRecord, setPinRecord] = useState<StoredPinRecord | null>(() => readStoredPin());
   const [customApiUrl, setCustomApiUrl] = useState<string>(() => getStoredApiBaseUrl());
 
@@ -227,9 +228,10 @@ export function App() {
     }));
   }, []);
 
-  // Initialize DB according to deviceMode (Dexie for personal, Memory for public)
+  // Initialize local DB IMMEDIATELY (Personal Edition is 100% local-first and NEVER blocks on a remote API)
   useEffect(() => {
     let active = true;
+    setDbReady(false);
 
     const init = async () => {
       if (syncRef.current) {
@@ -241,8 +243,12 @@ export function App() {
         dbRef.current = null;
       }
 
-      // Check server session FIRST so a public-mode session NEVER syncs into personal IndexedDB (Rule 5)
-      const sessionInfo = await authClient.getSession();
+      // Only query optional remote server session BEFORE opening DB if the user explicitly configured a custom API URL
+      const hasExplicitCustomApi = Boolean(customApiUrl.trim());
+      const sessionInfo = hasExplicitCustomApi
+        ? await authClient.getSession()
+        : { authenticated: false, user: null, session: null };
+
       if (!active) return;
       if (
         sessionInfo.authenticated &&
@@ -282,6 +288,7 @@ export function App() {
       });
 
       await refreshData();
+      if (active) setDbReady(true);
 
       if (active && sessionInfo.authenticated && sessionInfo.user) {
         setUser(sessionInfo.user);
@@ -297,7 +304,7 @@ export function App() {
       active = false;
       syncRef.current?.dispose();
     };
-  }, [deviceMode, authClient, apiBaseUrl, refreshData]);
+  }, [deviceMode, authClient, apiBaseUrl, customApiUrl, refreshData]);
 
   // Theme class management (persisted ONLY in personal mode)
   useEffect(() => {
@@ -967,13 +974,20 @@ export function App() {
 
           <button
             type="button"
-            onClick={() => (user ? void syncRef.current?.syncOnce() : setAuthModalOpen(true))}
+            onClick={() => {
+              if (user) {
+                void syncRef.current?.syncOnce();
+              } else {
+                setSettingsInitialTab('sync');
+                setSettingsOpen(true);
+              }
+            }}
             title={
               !isOnline
-                ? 'Sin conexión (modo offline activo)'
+                ? 'Sin conexión (modo offline local activo)'
                 : user
                   ? `Sincronizar (${syncStatus.pendingCount} pendientes)`
-                  : 'Conectar sincronización'
+                  : 'Espacio personal local — Configurar sincronización opcional (GitHub)'
             }
             className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
           >
@@ -993,7 +1007,7 @@ export function App() {
               setSettingsInitialTab('account');
               setSettingsOpen(true);
             }}
-            title="Configuración, herramientas, respaldos y descargas"
+            title="Configuración, sincronización GitHub, respaldos y herramientas"
             aria-label="Abrir configuración"
             className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
           >
@@ -1011,13 +1025,13 @@ export function App() {
 
           <button
             type="button"
-            onClick={() => setAuthModalOpen(true)}
-            title="Cuenta y modo de dispositivo"
-            aria-label="Cuenta y modo de dispositivo"
+            onClick={() => setLocked(true)}
+            title="Bloquear espacio personal (PIN local)"
+            aria-label="Bloquear espacio personal"
             className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
           >
-            <User className="h-3.5 w-3.5" />
-            <span className="hidden md:inline">{user ? user.name : 'Cuenta'}</span>
+            <Lock className="h-3.5 w-3.5" />
+            <span className="hidden md:inline">Bloquear</span>
           </button>
         </div>
       </header>
@@ -1034,31 +1048,47 @@ export function App() {
           onSelectCategory={(catId) => handleSelectCategory(catId)}
           onSelectSubcategory={(catId, subId) => handleSelectSubcategory(catId, subId)}
           onCreateCategory={async (name) => {
-            await repoRef.current?.createCategory(name);
+            const repo = repoRef.current;
+            if (!repo) throw new Error('Base de datos local aún inicializándose.');
+            const created = await repo.createCategory(name);
             markSaved();
             await refreshData();
+            setSelectedCategoryId(created.id);
+            setSelectedSubcategoryId(null);
+            setStatusBanner(`Categoría "${created.name}" creada.`);
             triggerSyncIfAuthenticated();
           }}
           onUpdateCategory={async (id, name) => {
-            await repoRef.current?.updateCategory(id, name);
+            const repo = repoRef.current;
+            if (!repo) return;
+            await repo.updateCategory(id, name);
             markSaved();
             await refreshData();
+            setStatusBanner(`Categoría renombrada a "${name}".`);
             triggerSyncIfAuthenticated();
           }}
           onDeleteCategory={requestDeleteCategory}
           onCreateSubcategory={async (categoryId, name) => {
-            await repoRef.current?.createSubcategory(categoryId, name);
+            const repo = repoRef.current;
+            if (!repo) throw new Error('Base de datos local aún inicializándose.');
+            const created = await repo.createSubcategory(categoryId, name);
             markSaved();
             await refreshData();
+            setSelectedCategoryId(categoryId);
+            setSelectedSubcategoryId(created.id);
+            setStatusBanner(`Subcategoría "${created.name}" creada.`);
             triggerSyncIfAuthenticated();
           }}
           onUpdateSubcategory={async (id, name) => {
-            await repoRef.current?.updateSubcategory(id, { name });
+            const repo = repoRef.current;
+            if (!repo) return;
+            await repo.updateSubcategory(id, { name });
             markSaved();
             await refreshData();
             triggerSyncIfAuthenticated();
           }}
           onDeleteSubcategory={requestDeleteSubcategory}
+          dbReady={dbReady}
           mobileOpen={mobileMenuOpen}
           onCloseMobile={() => setMobileMenuOpen(false)}
         />
@@ -1599,6 +1629,7 @@ export function App() {
             setStatusBanner(`Importadas ${items.length} notas correctamente.`);
             triggerSyncIfAuthenticated();
           }}
+          onRestoreBackup={handleRestoreBackup}
           onClose={() => setImporterOpen(false)}
         />
       )}

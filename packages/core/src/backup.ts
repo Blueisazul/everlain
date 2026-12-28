@@ -185,7 +185,8 @@ export function validateBackupIntegrity(backup: EverlainBackup): BackupIntegrity
 
 export function parseBackupBundle(rawJson: string): ParsedBackupResult {
   try {
-    const parsed: unknown = JSON.parse(rawJson);
+    const cleanedJson = rawJson.replace(/^\uFEFF/, '').trim();
+    const parsed: unknown = JSON.parse(cleanedJson);
     if (!parsed || typeof parsed !== 'object') {
       return {
         backup: null,

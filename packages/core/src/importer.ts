@@ -181,7 +181,8 @@ export function parseImportInput(
     }
   } else if (format === 'json') {
     try {
-      const parsed: unknown = JSON.parse(rawInput);
+      const cleanedJson = rawInput.replace(/^\uFEFF/, '').trim();
+      const parsed: unknown = JSON.parse(cleanedJson);
       const list = Array.isArray(parsed)
         ? parsed
         : parsed && typeof parsed === 'object' && Array.isArray((parsed as { notes?: unknown[] }).notes)
