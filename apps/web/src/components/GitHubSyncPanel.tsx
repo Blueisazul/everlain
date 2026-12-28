@@ -24,11 +24,39 @@ import {
   type Subcategory,
 } from '@everlain/core';
 
+export interface GitHubSyncSessionState {
+  enabled: boolean;
+  repoSlug: string;
+  branch: string;
+  /** Strictly kept in React RAM (never written to localStorage or IndexedDB). */
+  token: string;
+  /** Strictly kept in React RAM (never written to localStorage or IndexedDB). */
+  passphrase: string;
+  syncState: GitHubSyncState;
+  headSha: string | null;
+  lastResult: string | null;
+}
+
+export const INITIAL_GITHUB_SYNC_SESSION: GitHubSyncSessionState = {
+  enabled: false,
+  repoSlug: '',
+  branch: 'main',
+  token: '',
+  passphrase: '',
+  syncState: 'disabled',
+  headSha: null,
+  lastResult: null,
+};
+
 interface GitHubSyncPanelProps {
   isOnline: boolean;
   categories: Category[];
   subcategories: Subcategory[];
   notes: Note[];
+  session?: GitHubSyncSessionState;
+  onChangeSession?: (
+    updater: (prev: GitHubSyncSessionState) => GitHubSyncSessionState
+  ) => void;
   onExportBackup: () => void;
   onRestoreBackup: (
     backup: EverlainBackup,
@@ -63,17 +91,33 @@ export const GitHubSyncPanel: React.FC<GitHubSyncPanelProps> = ({
   categories,
   subcategories,
   notes,
+  session: controlledSession,
+  onChangeSession,
   onExportBackup,
   onRestoreBackup,
 }) => {
-  const [enabled, setEnabled] = useState(false);
-  const [repoSlug, setRepoSlug] = useState('');
-  const [branch, setBranch] = useState('main');
-  const [token, setToken] = useState('');
-  const [passphrase, setPassphrase] = useState('');
-  const [syncState, setSyncState] = useState<GitHubSyncState>('disabled');
-  const [headSha, setHeadSha] = useState<string | null>(null);
-  const [lastResult, setLastResult] = useState<string | null>(null);
+  const [internalSession, setInternalSession] = useState<GitHubSyncSessionState>(
+    INITIAL_GITHUB_SYNC_SESSION
+  );
+  const session = controlledSession ?? internalSession;
+  const updateSession = (updater: (prev: GitHubSyncSessionState) => GitHubSyncSessionState) => {
+    if (onChangeSession) {
+      onChangeSession(updater);
+    } else {
+      setInternalSession(updater);
+    }
+  };
+
+  const { enabled, repoSlug, branch, token, passphrase, syncState, headSha, lastResult } = session;
+  const setEnabled = (v: boolean) => updateSession((p) => ({ ...p, enabled: v }));
+  const setRepoSlug = (v: string) => updateSession((p) => ({ ...p, repoSlug: v }));
+  const setBranch = (v: string) => updateSession((p) => ({ ...p, branch: v }));
+  const setToken = (v: string) => updateSession((p) => ({ ...p, token: v }));
+  const setPassphrase = (v: string) => updateSession((p) => ({ ...p, passphrase: v }));
+  const setSyncState = (v: GitHubSyncState) => updateSession((p) => ({ ...p, syncState: v }));
+  const setHeadSha = (v: string | null) => updateSession((p) => ({ ...p, headSha: v }));
+  const setLastResult = (v: string | null) => updateSession((p) => ({ ...p, lastResult: v }));
+
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [conflicts, setConflicts] = useState<GitHubNoteConflict[]>([]);
   const [previewRemote, setPreviewRemote] = useState<{
@@ -116,9 +160,14 @@ export const GitHubSyncPanel: React.FC<GitHubSyncPanelProps> = ({
       const client = buildClient();
       const remote = await client.downloadSnapshot(passphrase);
       if (!remote) {
-        setHeadSha(null);
+        const existingBranchHead = await client.getRemoteHeadSha();
+        setHeadSha(existingBranchHead);
         setSyncState('connected');
-        setLastResult('Repositorio privado accesible (vacío). Listo para subir tu primer snapshot cifrado.');
+        setLastResult(
+          existingBranchHead
+            ? 'Repositorio privado conectado (sin snapshot previo de Everlain). Listo para subir tu primer snapshot cifrado.'
+            : 'Repositorio privado accesible (vacío). Listo para subir tu primer snapshot cifrado.'
+        );
         return;
       }
       setHeadSha(remote.headCommitSha);

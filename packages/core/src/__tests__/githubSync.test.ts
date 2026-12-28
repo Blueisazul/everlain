@@ -110,4 +110,29 @@ describe('Mission 04 Bloque 6 — Isolated Encrypted GitHub Sync Prototype', () 
     const recoveredRev1 = await deviceB.downloadSnapshot(passphrase, rev1Entry!.path);
     expect(recoveredRev1!.backup.notes.find((n) => n.id === 'n-1')?.content).toBe('rizaga');
   });
+
+  it('publishes revision 1 cleanly onto a repo initialized with README.md (no manifest.enc yet) without false conflict #0', async () => {
+    const adapter = new InMemoryGitHubApiAdapter();
+    // Simulate GitHub repo initialized with a README.md commit (no manifest.enc)
+    const readmeCommit = await adapter.publishAtomicCommit({
+      target: REPO,
+      expectedParentSha: null,
+      message: 'Initial commit',
+      files: [{ path: 'README.md', content: '# everlain-private-data\n' }],
+    });
+
+    const client = new GitHubEncryptedSyncClient(adapter, REPO, 'owner-browser', TEST_ITERATIONS);
+    const remoteHead = await client.getRemoteHeadSha();
+    expect(remoteHead).toBe(readmeCommit.commitSha);
+
+    // Even if expectedHeadSha is null OR readmeCommit.commitSha, first Everlain push succeeds at rev 1
+    const push = await client.pushEncryptedSnapshot({
+      dataset: makeSyntheticDataset(),
+      passphrase: 'ClaveDePrueba#2026',
+      expectedHeadSha: null,
+    });
+    expect(push.status).toBe('pushed');
+    expect(push.revision).toBe(1);
+    expect(push.headCommitSha).not.toBe(readmeCommit.commitSha);
+  });
 });
