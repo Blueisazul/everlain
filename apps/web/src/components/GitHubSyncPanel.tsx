@@ -1,8 +1,10 @@
 import React, { useState } from 'react';
 import {
   AlertTriangle,
+  Check,
   Cloud,
   CloudOff,
+  Copy,
   Download,
   GitBranch,
   KeyRound,
@@ -10,6 +12,7 @@ import {
   RefreshCw,
   ShieldAlert,
   Unplug,
+  User,
 } from 'lucide-react';
 import {
   FetchGitHubApiAdapter,
@@ -17,21 +20,34 @@ import {
   GitHubEncryptedSyncClient,
   type BackupRestoreMode,
   type Category,
+  type DeviceMode,
   type EverlainBackup,
   type GitHubNoteConflict,
   type GitHubSyncState,
   type Note,
   type Subcategory,
 } from '@everlain/core';
+import {
+  clearStoredEncryptedVault,
+  createEncryptedVault,
+  decodePortableVaultCode,
+  encodePortableVaultCode,
+  readStoredEncryptedVault,
+  saveStoredEncryptedVault,
+  unlockEncryptedVault,
+  type StoredEncryptedVault,
+} from '../config/githubVault';
 
 export interface GitHubSyncSessionState {
   enabled: boolean;
+  userId: string;
   repoSlug: string;
   branch: string;
-  /** Strictly kept in React RAM (never written to localStorage or IndexedDB). */
+  /** Strictly kept in React RAM (never written in plaintext to localStorage or IndexedDB). */
   token: string;
-  /** Strictly kept in React RAM (never written to localStorage or IndexedDB). */
+  /** Strictly kept in React RAM (never written in plaintext to localStorage or IndexedDB). */
   passphrase: string;
+  autoSync: boolean;
   syncState: GitHubSyncState;
   headSha: string | null;
   lastResult: string | null;
@@ -39,10 +55,12 @@ export interface GitHubSyncSessionState {
 
 export const INITIAL_GITHUB_SYNC_SESSION: GitHubSyncSessionState = {
   enabled: false,
-  repoSlug: '',
+  userId: 'Santi',
+  repoSlug: 'Blueisazul/everlain-private-data',
   branch: 'main',
   token: '',
   passphrase: '',
+  autoSync: true,
   syncState: 'disabled',
   headSha: null,
   lastResult: null,
@@ -50,6 +68,7 @@ export const INITIAL_GITHUB_SYNC_SESSION: GitHubSyncSessionState = {
 
 interface GitHubSyncPanelProps {
   isOnline: boolean;
+  deviceMode?: DeviceMode;
   categories: Category[];
   subcategories: Subcategory[];
   notes: Note[];
@@ -67,7 +86,7 @@ interface GitHubSyncPanelProps {
 const STATE_LABELS: Record<GitHubSyncState, { label: string; tone: string }> = {
   disabled: { label: 'Desactivada', tone: 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300' },
   disconnected: { label: 'No conectada', tone: 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200' },
-  connected: { label: 'Conectada', tone: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200' },
+  connected: { label: 'Conectada (Auto-Sync)', tone: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200' },
   syncing: { label: 'Sincronizando...', tone: 'bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-200' },
   offline: { label: 'Sin conexión', tone: 'bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200' },
   conflict: { label: 'Conflicto pendiente', tone: 'bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200' },
@@ -81,13 +100,14 @@ function parseRepoSlug(slug: string): { owner: string; repo: string } | null {
 }
 
 /**
- * Optional encrypted GitHub remote sync & backup panel (ADR-008).
- * Security guarantees:
- * - Token & AES-256-GCM encryption passphrase live STRICTLY in component RAM (never in localStorage or IndexedDB).
- * - Never performs a destructive overwrite on first connect; previews remote snapshot before merge.
+ * Personal Encrypted Cloud Sync with GitHub (ADR-008 + Encrypted Vault).
+ * - Supports quick ID + Password unlock on personal devices using an AES-256-GCM encrypted local vault
+ *   (the GitHub token is NEVER stored in plaintext in localStorage).
+ * - Automatically downloads remote notes on connect and auto-syncs every edit when enabled.
  */
 export const GitHubSyncPanel: React.FC<GitHubSyncPanelProps> = ({
   isOnline,
+  deviceMode = 'personal',
   categories,
   subcategories,
   notes,
@@ -108,16 +128,25 @@ export const GitHubSyncPanel: React.FC<GitHubSyncPanelProps> = ({
     }
   };
 
-  const { enabled, repoSlug, branch, token, passphrase, syncState, headSha, lastResult } = session;
-  const setEnabled = (v: boolean) => updateSession((p) => ({ ...p, enabled: v }));
-  const setRepoSlug = (v: string) => updateSession((p) => ({ ...p, repoSlug: v }));
-  const setBranch = (v: string) => updateSession((p) => ({ ...p, branch: v }));
-  const setToken = (v: string) => updateSession((p) => ({ ...p, token: v }));
-  const setPassphrase = (v: string) => updateSession((p) => ({ ...p, passphrase: v }));
-  const setSyncState = (v: GitHubSyncState) => updateSession((p) => ({ ...p, syncState: v }));
-  const setHeadSha = (v: string | null) => updateSession((p) => ({ ...p, headSha: v }));
-  const setLastResult = (v: string | null) => updateSession((p) => ({ ...p, lastResult: v }));
+  const {
+    enabled,
+    userId,
+    repoSlug,
+    branch,
+    token,
+    passphrase,
+    autoSync,
+    syncState,
+    headSha,
+    lastResult,
+  } = session;
 
+  const [storedVault, setStoredVault] = useState<StoredEncryptedVault | null>(() =>
+    readStoredEncryptedVault()
+  );
+  const [portableInput, setPortableInput] = useState('');
+  const [showPortableImport, setShowPortableImport] = useState(false);
+  const [copiedCode, setCopiedCode] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [conflicts, setConflicts] = useState<GitHubNoteConflict[]>([]);
   const [previewRemote, setPreviewRemote] = useState<{
@@ -132,72 +161,168 @@ export const GitHubSyncPanel: React.FC<GitHubSyncPanelProps> = ({
       ? 'offline'
       : syncState;
 
-  const buildClient = () => {
-    const parsed = parseRepoSlug(repoSlug);
+  const buildClient = (activeToken: string, activeSlug: string, activeBranch: string) => {
+    const parsed = parseRepoSlug(activeSlug);
     if (!parsed) {
-      throw new Error('Indica el repositorio privado con formato propietario/repositorio (ej. Blueisazul/everlain-private-data).');
+      throw new Error(
+        'Indica el repositorio privado con formato propietario/repositorio (ej. Blueisazul/everlain-private-data).'
+      );
     }
-    if (!token.trim()) {
-      throw new Error('Introduce tu token de autorización de GitHub (se mantiene solo en memoria RAM).');
+    if (!activeToken.trim()) {
+      throw new Error('Introduce tu token de autorización de GitHub.');
     }
-    if (passphrase.length < 8) {
-      throw new Error('La clave de cifrado AES-256-GCM debe tener al menos 8 caracteres (independiente de tu token).');
-    }
-    const adapter = new FetchGitHubApiAdapter(token.trim());
+    const adapter = new FetchGitHubApiAdapter(activeToken.trim());
     return new GitHubEncryptedSyncClient(
       adapter,
-      { owner: parsed.owner, repo: parsed.repo, branch: branch.trim() || 'main' },
-      'everlain-client'
+      { owner: parsed.owner, repo: parsed.repo, branch: activeBranch.trim() || 'main' },
+      `everlain-${userId.trim() || 'personal'}`
     );
   };
 
-  const handleConnectAndInspect = async () => {
+  const connectAndSyncWithCredentials = async (creds: {
+    userId: string;
+    repoSlug: string;
+    branch: string;
+    token: string;
+    passphrase: string;
+    saveVault: boolean;
+  }) => {
     setErrorMsg(null);
     setConflicts([]);
     setPreviewRemote(null);
-    setSyncState('syncing');
+    updateSession((p) => ({ ...p, syncState: 'syncing' }));
+
     try {
-      const client = buildClient();
-      const remote = await client.downloadSnapshot(passphrase);
+      if (creds.passphrase.length < 8) {
+        throw new Error('Tu contraseña / clave de cifrado debe tener al menos 8 caracteres.');
+      }
+      const client = buildClient(creds.token, creds.repoSlug, creds.branch);
+      const remote = await client.downloadSnapshot(creds.passphrase);
+
+      if (creds.saveVault && deviceMode === 'personal') {
+        const vault = await createEncryptedVault(
+          {
+            userId: creds.userId,
+            repoSlug: creds.repoSlug,
+            branch: creds.branch,
+            token: creds.token,
+          },
+          creds.passphrase
+        );
+        saveStoredEncryptedVault(vault, deviceMode);
+        setStoredVault(vault);
+      }
+
       if (!remote) {
         const existingBranchHead = await client.getRemoteHeadSha();
-        setHeadSha(existingBranchHead);
-        setSyncState('connected');
-        setLastResult(
-          existingBranchHead
-            ? 'Repositorio privado conectado (sin snapshot previo de Everlain). Listo para subir tu primer snapshot cifrado.'
-            : 'Repositorio privado accesible (vacío). Listo para subir tu primer snapshot cifrado.'
-        );
+        updateSession((p) => ({
+          ...p,
+          userId: creds.userId,
+          repoSlug: creds.repoSlug,
+          branch: creds.branch,
+          token: creds.token,
+          passphrase: creds.passphrase,
+          headSha: existingBranchHead,
+          syncState: 'connected',
+          lastResult:
+            'Conectado a GitHub. Repositorio listo: pulsa «Sincronizar ahora» o crea una nota para guardar automáticamente.',
+        }));
         return;
       }
-      setHeadSha(remote.headCommitSha);
-      setPreviewRemote({
-        revision: remote.manifest.revision,
-        backup: remote.backup,
-        headCommitSha: remote.headCommitSha,
-      });
-      setSyncState('connected');
-      setLastResult(
-        `Conectado (revisión remota #${remote.manifest.revision}). Revisa la vista previa antes de combinar.`
-      );
+
+      // Automatically merge remote notes so opening from another browser recovers all data immediately!
+      await onRestoreBackup(remote.backup, { mode: 'merge', confirmReplace: false });
+      updateSession((p) => ({
+        ...p,
+        userId: creds.userId,
+        repoSlug: creds.repoSlug,
+        branch: creds.branch,
+        token: creds.token,
+        passphrase: creds.passphrase,
+        headSha: remote.headCommitSha,
+        syncState: 'connected',
+        lastResult: `Conectado como ${creds.userId} · Datos recuperados automáticamente (revisión #${remote.manifest.revision}: ${remote.backup.categories.length} cat, ${remote.backup.notes.length} notas). Sincronización automática activa.`,
+      }));
     } catch (err) {
-      setSyncState(err instanceof GitHubAuthError ? 'auth_error' : 'disconnected');
+      updateSession((p) => ({
+        ...p,
+        syncState: err instanceof GitHubAuthError ? 'auth_error' : 'disconnected',
+      }));
       setErrorMsg(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleUnlockVault = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!storedVault) return;
+    setErrorMsg(null);
+    try {
+      const unlocked = await unlockEncryptedVault(storedVault, userId, passphrase);
+      await connectAndSyncWithCredentials({
+        userId: unlocked.userId,
+        repoSlug: unlocked.repoSlug,
+        branch: unlocked.branch,
+        token: unlocked.token,
+        passphrase,
+        saveVault: false,
+      });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'ID o contraseña incorrectos.');
+    }
+  };
+
+  const handleFirstTimeConnect = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await connectAndSyncWithCredentials({
+      userId: userId.trim() || 'Santi',
+      repoSlug,
+      branch,
+      token,
+      passphrase,
+      saveVault: deviceMode === 'personal',
+    });
+  };
+
+  const handleImportPortableCode = async () => {
+    setErrorMsg(null);
+    try {
+      const vault = decodePortableVaultCode(portableInput);
+      const unlocked = await unlockEncryptedVault(vault, userId || vault.userId, passphrase);
+      if (deviceMode === 'personal') {
+        saveStoredEncryptedVault(vault, deviceMode);
+        setStoredVault(vault);
+      }
+      setPortableInput('');
+      setShowPortableImport(false);
+      await connectAndSyncWithCredentials({
+        userId: unlocked.userId,
+        repoSlug: unlocked.repoSlug,
+        branch: unlocked.branch,
+        token: unlocked.token,
+        passphrase,
+        saveVault: false,
+      });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'No se pudo descifrar el código portátil.');
     }
   };
 
   const handleSyncPush = async () => {
     setErrorMsg(null);
-    setSyncState('syncing');
+    updateSession((p) => ({ ...p, syncState: 'syncing' }));
     try {
-      const client = buildClient();
+      const client = buildClient(token, repoSlug, branch);
       const result = await client.pushEncryptedSnapshot({
         dataset: { categories, subcategories, notes },
         passphrase,
         expectedHeadSha: headSha,
       });
       if (result.status === 'conflict') {
-        setSyncState('conflict');
+        updateSession((p) => ({
+          ...p,
+          syncState: 'conflict',
+          lastResult: `Conflicto detectado con la revisión remota #${result.revision}. No se sobrescribió ningún dato.`,
+        }));
         setConflicts(result.conflicts ?? []);
         if (result.remoteBackup && result.headCommitSha) {
           setPreviewRemote({
@@ -206,46 +331,52 @@ export const GitHubSyncPanel: React.FC<GitHubSyncPanelProps> = ({
             headCommitSha: result.headCommitSha,
           });
         }
-        setLastResult(
-          `Conflicto detectado con la revisión remota #${result.revision}. No se sobrescribió ningún dato.`
-        );
         return;
       }
-      setHeadSha(result.headCommitSha);
-      setSyncState('connected');
-      setLastResult(
-        `Snapshot cifrado AES-256-GCM publicado en GitHub (revisión #${result.revision}).`
-      );
+      updateSession((p) => ({
+        ...p,
+        headSha: result.headCommitSha,
+        syncState: 'connected',
+        lastResult: `Sincronizado con GitHub (revisión #${result.revision} · ${categories.length} cat, ${notes.length} notas).`,
+      }));
     } catch (err) {
-      setSyncState(err instanceof GitHubAuthError ? 'auth_error' : 'disconnected');
+      updateSession((p) => ({
+        ...p,
+        syncState: err instanceof GitHubAuthError ? 'auth_error' : 'disconnected',
+      }));
       setErrorMsg(err instanceof Error ? err.message : String(err));
     }
   };
 
-  const handleApplyRemoteMerge = async () => {
-    if (!previewRemote) return;
-    setErrorMsg(null);
-    await onRestoreBackup(previewRemote.backup, { mode: 'merge', confirmReplace: false });
-    setHeadSha(previewRemote.headCommitSha);
+  const handleDisconnect = (forgetVault = false) => {
+    if (forgetVault) {
+      clearStoredEncryptedVault();
+      setStoredVault(null);
+    }
+    updateSession((p) => ({
+      ...p,
+      token: '',
+      passphrase: '',
+      headSha: null,
+      syncState: 'disconnected',
+      lastResult: forgetVault
+        ? 'Bóveda cifrada eliminada de este dispositivo y sesión cerrada.'
+        : 'Sesión bloqueada en memoria RAM. Vuelve a entrar con tu ID y contraseña cuando quieras.',
+    }));
     setPreviewRemote(null);
     setConflicts([]);
-    setLastResult(
-      `Snapshot remoto #${previewRemote.revision} combinado localmente sin sobrescribir registros existentes.`
-    );
+    setErrorMsg(null);
   };
 
-  const handleDisconnect = () => {
-    setToken('');
-    setPassphrase('');
-    setHeadSha(null);
-    setPreviewRemote(null);
-    setConflicts([]);
-    setErrorMsg(null);
-    setLastResult('GitHub desconectado. Credenciales borradas de la memoria RAM.');
-    setSyncState('disconnected');
+  const handleCopyPortableCode = async () => {
+    if (!storedVault || typeof navigator === 'undefined' || !navigator.clipboard?.writeText) return;
+    await navigator.clipboard.writeText(encodePortableVaultCode(storedVault));
+    setCopiedCode(true);
+    setTimeout(() => setCopiedCode(false), 2500);
   };
 
   const badge = STATE_LABELS[effectiveState];
+  const isConnected = effectiveState === 'connected' || effectiveState === 'syncing';
 
   return (
     <div className="space-y-3 rounded-lg border border-slate-200 p-3.5 text-xs dark:border-slate-800">
@@ -254,10 +385,10 @@ export const GitHubSyncPanel: React.FC<GitHubSyncPanelProps> = ({
           <GitBranch className="h-4 w-4 text-emerald-600" />
           <div>
             <div className="font-semibold text-slate-900 dark:text-slate-100">
-              Sincronización opcional con GitHub (cifrado AES-256-GCM)
+              Acceso Personal y Nube GitHub (cifrado AES-256-GCM)
             </div>
             <div className="text-[11px] text-slate-500">
-              Destino remoto opcional en un repositorio privado separado. Independiente de la cuenta Everlain API.
+              Guarda y recupera automáticamente tus categorías y notas desde <code>{repoSlug || 'tu repo privado'}</code>.
             </div>
           </div>
         </div>
@@ -269,9 +400,12 @@ export const GitHubSyncPanel: React.FC<GitHubSyncPanelProps> = ({
             type="button"
             onClick={() => {
               const next = !enabled;
-              setEnabled(next);
-              setSyncState(next ? 'disconnected' : 'disabled');
-              if (!next) handleDisconnect();
+              updateSession((p) => ({
+                ...p,
+                enabled: next,
+                syncState: next ? 'disconnected' : 'disabled',
+              }));
+              if (!next) handleDisconnect(false);
             }}
             className="rounded border border-slate-300 px-2 py-1 text-[11px] font-medium hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
           >
@@ -282,105 +416,230 @@ export const GitHubSyncPanel: React.FC<GitHubSyncPanelProps> = ({
 
       {enabled && (
         <div className="space-y-3 border-t border-slate-100 pt-3 dark:border-slate-800">
-          <div className="rounded bg-amber-50 p-2.5 text-[11px] leading-relaxed text-amber-900 dark:bg-amber-950/50 dark:text-amber-200">
-            <div className="flex items-start gap-1.5">
-              <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              <span>
-                <strong>Seguridad de claves:</strong> Tu token de GitHub y tu clave de cifrado AES-256-GCM se mantienen <strong>solo en memoria RAM</strong> durante esta sesión (nunca en <code>localStorage</code> ni IndexedDB). Usa una clave de cifrado distinta a tu token y contraseña; si pierdes la clave de cifrado, los snapshots cifrados en GitHub no podrán recuperarse.
-              </span>
+          {isConnected ? (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-emerald-200 bg-emerald-50/70 p-2.5 dark:border-emerald-900 dark:bg-emerald-950/40">
+                <div>
+                  <div className="font-semibold text-emerald-900 dark:text-emerald-200">
+                    Sesión activa: {userId} → {repoSlug}
+                  </div>
+                  <div className="text-[11px] text-emerald-800/80 dark:text-emerald-300/80">
+                    {autoSync
+                      ? 'Sincronización automática activada: cada cambio se cifra y guarda en GitHub.'
+                      : 'Sincronización manual activa.'}
+                  </div>
+                </div>
+                <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-emerald-900 dark:text-emerald-200">
+                  <input
+                    type="checkbox"
+                    checked={autoSync}
+                    onChange={(e) => updateSession((p) => ({ ...p, autoSync: e.target.checked }))}
+                  />
+                  Auto-Sync
+                </label>
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={!isOnline || syncState === 'syncing'}
+                  onClick={() => void handleSyncPush()}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-40"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${syncState === 'syncing' ? 'animate-spin' : ''}`} />
+                  Sincronizar ahora
+                </button>
+                {storedVault && (
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyPortableCode()}
+                    className="inline-flex items-center gap-1 rounded-md border border-slate-300 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200"
+                  >
+                    {copiedCode ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
+                    {copiedCode ? 'Código cifrado copiado' : 'Copiar código portátil (otros navegadores)'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => handleDisconnect(false)}
+                  className="inline-flex items-center gap-1 rounded-md border border-slate-300 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200"
+                >
+                  <Unplug className="h-3.5 w-3.5" />
+                  Desconectar
+                </button>
+                <button
+                  type="button"
+                  onClick={onExportBackup}
+                  className="inline-flex items-center gap-1 rounded-md border border-slate-300 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Respaldo local
+                </button>
+              </div>
             </div>
-          </div>
+          ) : storedVault ? (
+            /* Fast ID + Password Unlock (no need to re-enter GitHub token on this device!) */
+            <form onSubmit={(e) => void handleUnlockVault(e)} className="space-y-2.5">
+              <div className="rounded bg-emerald-50 p-2.5 text-[11px] text-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-200">
+                <strong>Bóveda cifrada detectada para «{storedVault.userId}»</strong> ({storedVault.repoSlug}). Solo introduce tu ID y contraseña para reconectar y recuperar tus notas automáticamente.
+              </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                  <span className="inline-flex items-center gap-1"><User className="h-3 w-3" /> ID de usuario</span>
+                  <input
+                    type="text"
+                    required
+                    value={userId}
+                    onChange={(e) => updateSession((p) => ({ ...p, userId: e.target.value }))}
+                    className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                  />
+                </label>
+                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                  <span className="inline-flex items-center gap-1"><Lock className="h-3 w-3" /> Contraseña personal</span>
+                  <input
+                    type="password"
+                    required
+                    value={passphrase}
+                    onChange={(e) => updateSession((p) => ({ ...p, passphrase: e.target.value }))}
+                    placeholder="Tu contraseña personal"
+                    className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                  />
+                </label>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="submit"
+                  disabled={!isOnline || syncState === 'syncing'}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-40"
+                >
+                  {!isOnline ? <CloudOff className="h-3.5 w-3.5" /> : <Cloud className="h-3.5 w-3.5" />}
+                  Iniciar sesión y sincronizar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDisconnect(true)}
+                  className="text-[11px] text-slate-500 underline hover:text-rose-600"
+                >
+                  Cambiar token / olvidar bóveda en este equipo
+                </button>
+              </div>
+            </form>
+          ) : (
+            /* First-time setup in this browser (or portable code import) */
+            <form onSubmit={(e) => void handleFirstTimeConnect(e)} className="space-y-3">
+              <div className="rounded bg-amber-50 p-2.5 text-[11px] leading-relaxed text-amber-900 dark:bg-amber-950/50 dark:text-amber-200">
+                <div className="flex items-start gap-1.5">
+                  <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    <strong>Primera configuración en este navegador:</strong> Introduce tu ID, tu contraseña personal y tu token GitHub una sola vez. Everlain guardará el token <strong>cifrado con AES-256-GCM</strong> en este equipo personal para que en futuras visitas solo necesites tu <strong>ID + contraseña</strong>.
+                  </span>
+                </div>
+              </div>
 
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_110px]">
-            <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
-              Repositorio privado (propietario/repo)
-              <input
-                type="text"
-                value={repoSlug}
-                onChange={(e) => setRepoSlug(e.target.value)}
-                placeholder="Blueisazul/everlain-private-data"
-                className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
-              />
-            </label>
-            <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
-              Rama
-              <input
-                type="text"
-                value={branch}
-                onChange={(e) => setBranch(e.target.value)}
-                className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
-              />
-            </label>
-          </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                  <span className="inline-flex items-center gap-1"><User className="h-3 w-3" /> ID personal</span>
+                  <input
+                    type="text"
+                    required
+                    value={userId}
+                    onChange={(e) => updateSession((p) => ({ ...p, userId: e.target.value }))}
+                    placeholder="Santi"
+                    className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                  />
+                </label>
+                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                  Repositorio privado
+                  <input
+                    type="text"
+                    required
+                    value={repoSlug}
+                    onChange={(e) => updateSession((p) => ({ ...p, repoSlug: e.target.value }))}
+                    placeholder="Blueisazul/everlain-private-data"
+                    className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                  />
+                </label>
+                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                  Rama
+                  <input
+                    type="text"
+                    value={branch}
+                    onChange={(e) => updateSession((p) => ({ ...p, branch: e.target.value }))}
+                    className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                  />
+                </label>
+              </div>
 
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
-              <span className="inline-flex items-center gap-1">
-                <KeyRound className="h-3 w-3" />
-                Token GitHub (permiso mínimo Contents en repo privado)
-              </span>
-              <input
-                type="password"
-                autoComplete="off"
-                value={token}
-                onChange={(e) => setToken(e.target.value)}
-                placeholder="github_pat_... (solo RAM)"
-                className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
-              />
-            </label>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                  <span className="inline-flex items-center gap-1">
+                    <KeyRound className="h-3 w-3" />
+                    Token GitHub (solo primera vez)
+                  </span>
+                  <input
+                    type="password"
+                    autoComplete="off"
+                    value={token}
+                    onChange={(e) => updateSession((p) => ({ ...p, token: e.target.value }))}
+                    placeholder="github_pat_..."
+                    className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                  />
+                </label>
 
-            <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
-              <span className="inline-flex items-center gap-1">
-                <Lock className="h-3 w-3" />
-                Clave de cifrado AES-256-GCM (mín. 8 caracteres)
-              </span>
-              <input
-                type="password"
-                autoComplete="off"
-                value={passphrase}
-                onChange={(e) => setPassphrase(e.target.value)}
-                placeholder="Clave exclusiva de cifrado de notas"
-                className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
-              />
-            </label>
-          </div>
+                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                  <span className="inline-flex items-center gap-1">
+                    <Lock className="h-3 w-3" />
+                    Contraseña personal (cifrado AES-256-GCM)
+                  </span>
+                  <input
+                    type="password"
+                    autoComplete="off"
+                    value={passphrase}
+                    onChange={(e) => updateSession((p) => ({ ...p, passphrase: e.target.value }))}
+                    placeholder="Mínimo 8 caracteres"
+                    className="mt-1 w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                  />
+                </label>
+              </div>
 
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              disabled={!isOnline || syncState === 'syncing'}
-              onClick={() => void handleConnectAndInspect()}
-              className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-40 dark:bg-slate-100 dark:text-slate-900"
-            >
-              {!isOnline ? <CloudOff className="h-3.5 w-3.5" /> : <Cloud className="h-3.5 w-3.5" />}
-              Conectar y comprobar
-            </button>
-            <button
-              type="button"
-              disabled={!isOnline || syncState === 'syncing' || effectiveState === 'disconnected'}
-              onClick={() => void handleSyncPush()}
-              className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-40"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${syncState === 'syncing' ? 'animate-spin' : ''}`} />
-              Sincronizar ahora (subir cifrado)
-            </button>
-            <button
-              type="button"
-              onClick={handleDisconnect}
-              className="inline-flex items-center gap-1 rounded-md border border-slate-300 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200"
-            >
-              <Unplug className="h-3.5 w-3.5" />
-              Desconectar
-            </button>
-            <button
-              type="button"
-              onClick={onExportBackup}
-              className="inline-flex items-center gap-1 rounded-md border border-slate-300 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200"
-            >
-              <Download className="h-3.5 w-3.5" />
-              Respaldo local
-            </button>
-          </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="submit"
+                  disabled={!isOnline || syncState === 'syncing'}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-40"
+                >
+                  {!isOnline ? <CloudOff className="h-3.5 w-3.5" /> : <Cloud className="h-3.5 w-3.5" />}
+                  Conectar, guardar bóveda cifrada y sincronizar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowPortableImport((v) => !v)}
+                  className="text-[11px] font-medium text-emerald-700 underline dark:text-emerald-400"
+                >
+                  {showPortableImport ? 'Ocultar código portátil' : 'Usar código portátil desde otro dispositivo'}
+                </button>
+              </div>
+
+              {showPortableImport && (
+                <div className="space-y-2 rounded border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-700 dark:bg-slate-950">
+                  <input
+                    type="text"
+                    value={portableInput}
+                    onChange={(e) => setPortableInput(e.target.value)}
+                    placeholder="Pega aquí tu código everlain-vault-v1:..."
+                    className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-[11px] dark:border-slate-700 dark:bg-slate-900"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleImportPortableCode()}
+                    className="rounded bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-white dark:bg-slate-100 dark:text-slate-900"
+                  >
+                    Desbloquear con mi ID + contraseña
+                  </button>
+                </div>
+              )}
+            </form>
+          )}
 
           {lastResult && (
             <p role="status" className="rounded bg-emerald-50 px-2.5 py-1.5 text-[11px] text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200">
@@ -397,17 +656,25 @@ export const GitHubSyncPanel: React.FC<GitHubSyncPanelProps> = ({
           {previewRemote && (
             <div className="rounded border border-emerald-200 bg-emerald-50/60 p-3 text-[11px] dark:border-emerald-900 dark:bg-emerald-950/40">
               <div className="font-semibold text-emerald-900 dark:text-emerald-200">
-                Vista previa del snapshot remoto (#{previewRemote.revision}) antes de combinar
+                Vista previa del snapshot remoto (#{previewRemote.revision})
               </div>
               <p className="mt-1 text-slate-700 dark:text-slate-300">
                 Remoto: <strong>{previewRemote.backup.categories.length}</strong> categorías,{' '}
-                <strong>{previewRemote.backup.subcategories.length}</strong> subcategorías,{' '}
-                <strong>{previewRemote.backup.notes.length}</strong> notas. Local actual:{' '}
-                <strong>{notes.length}</strong> notas.
+                <strong>{previewRemote.backup.notes.length}</strong> notas.
               </p>
               <button
                 type="button"
-                onClick={() => void handleApplyRemoteMerge()}
+                onClick={async () => {
+                  await onRestoreBackup(previewRemote.backup, { mode: 'merge', confirmReplace: false });
+                  updateSession((p) => ({
+                    ...p,
+                    headSha: previewRemote.headCommitSha,
+                    syncState: 'connected',
+                    lastResult: `Snapshot #${previewRemote.revision} combinado localmente.`,
+                  }));
+                  setPreviewRemote(null);
+                  setConflicts([]);
+                }}
                 className="mt-2 rounded bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700"
               >
                 Combinar sin sobrescribir notas locales

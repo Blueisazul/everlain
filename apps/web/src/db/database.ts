@@ -5,6 +5,7 @@ import {
   type RxDatabase,
 } from 'rxdb';
 import { RxDBUpdatePlugin } from 'rxdb/plugins/update';
+import { RxDBMigrationSchemaPlugin } from 'rxdb/plugins/migration-schema';
 import { getRxStorageDexie } from 'rxdb/plugins/storage-dexie';
 import { getRxStorageMemory } from 'rxdb/plugins/storage-memory';
 import type { DeviceMode } from '@everlain/core';
@@ -22,6 +23,7 @@ import {
 } from './schemas';
 
 addRxPlugin(RxDBUpdatePlugin);
+addRxPlugin(RxDBMigrationSchemaPlugin);
 
 export type EverlainCollections = {
   categories: RxCollection<RxCategoryDoc>;
@@ -65,7 +67,13 @@ export async function openEverlainDatabase(
   await db.addCollections({
     categories: { schema: categorySchema },
     subcategories: { schema: subcategorySchema },
-    notes: { schema: noteSchema },
+    notes: {
+      schema: noteSchema,
+      migrationStrategies: {
+        // Non-destructive migration from v0 (pre-Etapa 4 without optional blockKind) -> v1
+        1: (oldDoc: RxNoteDoc) => oldDoc,
+      },
+    },
     conflicts: { schema: conflictSchema },
     pending_mutations: { schema: pendingMutationSchema },
   });

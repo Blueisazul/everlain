@@ -29,8 +29,10 @@ import {
 import {
   createBackupBundle,
   EverlainSearchIndex,
+  FetchGitHubApiAdapter,
   formatCommentDisplay,
   getSubcategoriesForCategory,
+  GitHubEncryptedSyncClient,
   resolveNoteRepresentation,
   type BackupRestoreMode,
   type Category,
@@ -242,12 +244,84 @@ export function App() {
   const dbRef = useRef<EverlainDatabase | null>(null);
   const repoRef = useRef<EverlainRepository | null>(null);
   const syncRef = useRef<EverlainSyncEngine | null>(null);
+  const githubSessionRef = useRef<GitHubSyncSessionState>(githubSyncSession);
+  const githubAutoSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const apiBaseUrl = useMemo(
     () => resolveApiBaseUrl(undefined, undefined, customApiUrl),
     [customApiUrl]
   );
   const authClient = useMemo(() => new EverlainAuthClient(apiBaseUrl), [apiBaseUrl]);
   const globalSearchRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    githubSessionRef.current = githubSyncSession;
+  }, [githubSyncSession]);
+
+  const scheduleGithubAutoSync = useCallback(() => {
+    const sess = githubSessionRef.current;
+    if (
+      !sess.enabled ||
+      !sess.autoSync ||
+      sess.syncState !== 'connected' ||
+      !sess.token ||
+      !sess.passphrase ||
+      (typeof navigator !== 'undefined' && navigator.onLine === false)
+    ) {
+      return;
+    }
+    if (githubAutoSyncTimerRef.current) {
+      clearTimeout(githubAutoSyncTimerRef.current);
+    }
+    githubAutoSyncTimerRef.current = setTimeout(async () => {
+      const current = githubSessionRef.current;
+      const repo = repoRef.current;
+      if (!repo || !current.token || !current.passphrase || current.syncState !== 'connected') {
+        return;
+      }
+      const parts = current.repoSlug.trim().split('/').filter(Boolean);
+      if (parts.length !== 2) return;
+
+      setGithubSyncSession((p) => ({ ...p, syncState: 'syncing' }));
+      try {
+        const [cats, subs, allNotes] = await Promise.all([
+          repo.listCategories(),
+          repo.listSubcategories(),
+          repo.listNotes(),
+        ]);
+        const client = new GitHubEncryptedSyncClient(
+          new FetchGitHubApiAdapter(current.token.trim()),
+          { owner: parts[0], repo: parts[1], branch: current.branch.trim() || 'main' },
+          `everlain-${current.userId || 'personal'}`
+        );
+        const res = await client.pushEncryptedSnapshot({
+          dataset: { categories: cats, subcategories: subs, notes: allNotes },
+          passphrase: current.passphrase,
+          expectedHeadSha: current.headSha,
+        });
+        if (res.status === 'conflict') {
+          setGithubSyncSession((p) => ({
+            ...p,
+            syncState: 'conflict',
+            lastResult: `Conflicto detectado con revisión #${res.revision}. Abre Configuración → Sincronización para revisar.`,
+          }));
+          return;
+        }
+        setGithubSyncSession((p) => ({
+          ...p,
+          headSha: res.headCommitSha,
+          syncState: 'connected',
+          lastResult: `Auto-sincronizado con GitHub (revisión #${res.revision}).`,
+        }));
+        setSavedIndicator('Sincronizado con GitHub');
+      } catch (err) {
+        setGithubSyncSession((p) => ({
+          ...p,
+          syncState: 'connected',
+          lastResult: `Guardado localmente (reintento GitHub pendiente: ${err instanceof Error ? err.message : 'red'}).`,
+        }));
+      }
+    }, 1500);
+  }, []);
 
   const handleChangeApiBaseUrl = useCallback(
     (nextUrl: string) => {
@@ -259,7 +333,8 @@ export function App() {
 
   const markSaved = useCallback(() => {
     setSavedIndicator('Guardado localmente');
-  }, []);
+    scheduleGithubAutoSync();
+  }, [scheduleGithubAutoSync]);
 
   const refreshData = useCallback(async () => {
     const repo = repoRef.current;
@@ -290,67 +365,75 @@ export function App() {
     setDbReady(false);
 
     const init = async () => {
-      if (syncRef.current) {
-        syncRef.current.dispose();
-        syncRef.current = null;
-      }
-      if (dbRef.current) {
-        await closeEverlainDatabase(dbRef.current);
-        dbRef.current = null;
-      }
+      try {
+        if (syncRef.current) {
+          syncRef.current.dispose();
+          syncRef.current = null;
+        }
+        if (dbRef.current) {
+          await closeEverlainDatabase(dbRef.current);
+          dbRef.current = null;
+        }
 
-      // Only query optional remote server session BEFORE opening DB if the user explicitly configured a custom API URL
-      const hasExplicitCustomApi = Boolean(customApiUrl.trim());
-      const sessionInfo = hasExplicitCustomApi
-        ? await authClient.getSession()
-        : { authenticated: false, user: null, session: null };
+        // Only query optional remote server session BEFORE opening DB if the user explicitly configured a custom API URL
+        const hasExplicitCustomApi = Boolean(customApiUrl.trim());
+        const sessionInfo = hasExplicitCustomApi
+          ? await authClient.getSession()
+          : { authenticated: false, user: null, session: null };
 
-      if (!active) return;
-      if (
-        sessionInfo.authenticated &&
-        sessionInfo.session?.deviceMode === 'public' &&
-        deviceMode !== 'public'
-      ) {
-        setDeviceMode('public');
-        return;
-      }
+        if (!active) return;
+        if (
+          sessionInfo.authenticated &&
+          sessionInfo.session?.deviceMode === 'public' &&
+          deviceMode !== 'public'
+        ) {
+          setDeviceMode('public');
+          return;
+        }
 
-      const db = await openEverlainDatabase({ deviceMode });
-      if (!active) {
-        await closeEverlainDatabase(db);
-        return;
-      }
+        const db = await openEverlainDatabase({ deviceMode });
+        if (!active) {
+          await closeEverlainDatabase(db);
+          return;
+        }
 
-      const effectiveUser = sessionInfo.authenticated ? sessionInfo.user : null;
-      const repo = new EverlainRepository(db, effectiveUser?.id ?? 'local');
-      dbRef.current = db;
-      repoRef.current = repo;
+        const effectiveUser = sessionInfo.authenticated ? sessionInfo.user : null;
+        const repo = new EverlainRepository(db, effectiveUser?.id ?? 'local');
+        dbRef.current = db;
+        repoRef.current = repo;
 
-      const existingCats = await repo.listCategories();
-      if (existingCats.length === 0) {
-        const cat = await repo.createCategory('General');
-        await repo.createSubcategory(cat.id, 'Notas rápidas');
-      }
+        const existingCats = await repo.listCategories();
+        if (existingCats.length === 0) {
+          const cat = await repo.createCategory('General');
+          await repo.createSubcategory(cat.id, 'Notas rápidas');
+        }
 
-      const syncEngine = new EverlainSyncEngine(
-        repo,
-        new HttpSyncTransport(apiBaseUrl),
-        deviceMode
-      );
-      syncRef.current = syncEngine;
-      syncEngine.subscribe((snapshot) => {
-        setSyncStatus(snapshot);
-        void refreshData();
-      });
+        const syncEngine = new EverlainSyncEngine(
+          repo,
+          new HttpSyncTransport(apiBaseUrl),
+          deviceMode
+        );
+        syncRef.current = syncEngine;
+        syncEngine.subscribe((snapshot) => {
+          setSyncStatus(snapshot);
+          void refreshData();
+        });
 
-      await refreshData();
-      if (active) setDbReady(true);
+        await refreshData();
+        if (active) setDbReady(true);
 
-      if (active && sessionInfo.authenticated && sessionInfo.user) {
-        setUser(sessionInfo.user);
-        setCurrentSessionId(sessionInfo.session?.id ?? null);
-        repo.setOwnerId(sessionInfo.user.id);
-        void syncEngine.syncOnce();
+        if (active && sessionInfo.authenticated && sessionInfo.user) {
+          setUser(sessionInfo.user);
+          setCurrentSessionId(sessionInfo.session?.id ?? null);
+          repo.setOwnerId(sessionInfo.user.id);
+          void syncEngine.syncOnce();
+        }
+      } catch (err) {
+        if (active) {
+          setStatusBanner(
+            `Error al inicializar almacenamiento local: ${err instanceof Error ? err.message : String(err)}`
+          );
+        }
       }
     };
 

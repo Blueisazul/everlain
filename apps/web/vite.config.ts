@@ -83,7 +83,8 @@ export default defineConfig({
       output: {
         manualChunks: {
           'vendor-react': ['react', 'react-dom'],
-          'vendor-rxdb': ['rxdb', 'dexie', 'rxjs'],
+          'vendor-core': ['@everlain/core'],
+          'vendor-rxdb': ['rxdb', 'rxdb/plugins/migration-schema', 'dexie', 'rxjs'],
           'vendor-search-icons': ['minisearch', 'lucide-react'],
         },
       },
