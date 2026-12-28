@@ -216,7 +216,12 @@ describe('Etapa 4 — Auth JSON Safety, Settings, Desktop Distribution & Documen
       />
     );
 
-    expect(screen.getByText(/Texto libre · Markdown/i)).toBeTruthy();
-    expect(screen.getByText(/Nota estructurada/i)).toBeTruthy();
+    // Defaults to Word-style free sheet mode
+    expect(screen.getByRole('button', { name: /Hoja libre \(Word\)/i })).toBeTruthy();
+
+    // Switching to Notion-style Blocks / Post-it mode renders both freeform and structured blocks
+    fireEvent.click(screen.getByRole('button', { name: /Bloques \/ Post-it \(Notion\)/i }));
+    expect(screen.getByLabelText('Bloque de contenido libre')).toBeTruthy();
+    expect(screen.getByLabelText('Bloque de nota estructurada')).toBeTruthy();
   });
 });

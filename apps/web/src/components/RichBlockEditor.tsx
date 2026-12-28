@@ -12,13 +12,20 @@ import {
   Bold,
   CheckSquare,
   Code,
+  FileCode2,
   Heading1,
   Heading2,
+  Heading3,
   Italic,
   List,
   ListOrdered,
+  Minus,
   Quote,
+  Redo2,
+  Strikethrough,
   Table as TableIcon,
+  Underline as UnderlineIcon,
+  Undo2,
 } from 'lucide-react';
 
 /**
@@ -32,6 +39,13 @@ export function markdownToTiptapDoc(markdown: string): JSONContent {
 
   while (i < lines.length) {
     const line = lines[i];
+
+    // Horizontal rule
+    if (/^---+$/.test(line.trim())) {
+      content.push({ type: 'horizontalRule' });
+      i += 1;
+      continue;
+    }
 
     // Fenced code block
     if (line.startsWith('```')) {
@@ -147,6 +161,7 @@ function serializeInline(nodes: JSONContent[] | undefined): string {
         if (mark.type === 'code') text = `\`${text}\``;
         else if (mark.type === 'bold') text = `**${text}**`;
         else if (mark.type === 'italic') text = `*${text}*`;
+        else if (mark.type === 'strike') text = `~~${text}~~`;
         else if (mark.type === 'underline') text = `<u>${text}</u>`;
         else if (mark.type === 'link') {
           const href = String(mark.attrs?.href ?? '');
@@ -163,6 +178,8 @@ export function tiptapJsonToMarkdown(doc: JSONContent): string {
 
   const renderNode = (node: JSONContent, indent = ''): string => {
     switch (node.type) {
+      case 'horizontalRule':
+        return '---';
       case 'heading': {
         const level = Number(node.attrs?.level ?? 1);
         return `${'#'.repeat(Math.min(6, Math.max(1, level)))} ${serializeInline(node.content)}`;
@@ -224,18 +241,22 @@ export function tiptapJsonToMarkdown(doc: JSONContent): string {
 interface RichBlockEditorProps {
   initialMarkdown: string;
   onChangeMarkdown: (nextMarkdown: string) => void;
+  variant?: 'block' | 'sheet';
+  placeholder?: string;
 }
 
 /**
- * Lazy-loaded MIT Tiptap rich editor for long-form freeform blocks in Document View.
- * StarterKit v3 natively includes Link and Underline.
+ * Lazy-loaded MIT Tiptap rich editor supporting both Word-style free-flowing sheets
+ * (`variant="sheet"`) and compact Notion-style block/post-it editing (`variant="block"`).
  */
 export const RichBlockEditor: React.FC<RichBlockEditorProps> = ({
   initialMarkdown,
   onChangeMarkdown,
+  variant = 'block',
 }) => {
   const [rawMode, setRawMode] = useState(false);
   const [rawText, setRawText] = useState(initialMarkdown);
+  const isSheet = variant === 'sheet';
 
   const editor = useEditor({
     extensions: [
@@ -257,8 +278,9 @@ export const RichBlockEditor: React.FC<RichBlockEditorProps> = ({
     },
     editorProps: {
       attributes: {
-        class:
-          'prose prose-sm dark:prose-invert max-w-none min-h-[120px] px-3 py-2 text-sm leading-relaxed focus:outline-none',
+        class: isSheet
+          ? 'prose prose-slate dark:prose-invert max-w-none min-h-[480px] px-6 py-8 sm:px-12 sm:py-10 text-[15px] leading-7 focus:outline-none'
+          : 'prose prose-sm dark:prose-invert max-w-none min-h-[120px] px-3 py-2 text-sm leading-relaxed focus:outline-none',
       },
     },
   });
@@ -269,26 +291,60 @@ export const RichBlockEditor: React.FC<RichBlockEditorProps> = ({
 
   if (!editor) {
     return (
-      <div className="p-3 text-xs text-slate-400">Cargando editor enriquecido...</div>
+      <div className="p-4 text-xs text-slate-400">Cargando editor enriquecido...</div>
     );
   }
 
+  const wordCount = rawText.trim() ? rawText.trim().split(/\s+/).length : 0;
+  const charCount = rawText.length;
+
+  const toolBtn = (active: boolean) =>
+    `rounded p-1.5 text-xs transition ${
+      active
+        ? 'bg-emerald-600 text-white'
+        : 'text-slate-600 hover:bg-slate-200 dark:text-slate-300 dark:hover:bg-slate-800'
+    }`;
+
   return (
-    <div className="rounded-md border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-950">
-      <div className="flex flex-wrap items-center justify-between gap-1 border-b border-slate-200 bg-slate-50 px-2 py-1 dark:border-slate-800 dark:bg-slate-900">
+    <div
+      className={
+        isSheet
+          ? 'overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-950'
+          : 'rounded-md border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-950'
+      }
+    >
+      {/* Formatting ribbon (Word-style) */}
+      <div className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-1 border-b border-slate-200 bg-slate-50/95 px-2.5 py-1.5 backdrop-blur dark:border-slate-800 dark:bg-slate-900/95">
         <div className="flex flex-wrap items-center gap-0.5">
           {!rawMode && (
             <>
               <button
                 type="button"
+                title="Deshacer (Ctrl+Z)"
+                aria-label="Deshacer"
+                onClick={() => editor.chain().focus().undo().run()}
+                className={toolBtn(false)}
+              >
+                <Undo2 className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                title="Rehacer (Ctrl+Y)"
+                aria-label="Rehacer"
+                onClick={() => editor.chain().focus().redo().run()}
+                className={toolBtn(false)}
+              >
+                <Redo2 className="h-3.5 w-3.5" />
+              </button>
+
+              <span className="mx-1 h-4 w-px bg-slate-300 dark:bg-slate-700" />
+
+              <button
+                type="button"
                 title="Título H1"
                 aria-label="Título H1"
                 onClick={() => editor.chain().focus().toggleHeading({ level: 1 }).run()}
-                className={`rounded p-1 text-xs ${
-                  editor.isActive('heading', { level: 1 })
-                    ? 'bg-emerald-600 text-white'
-                    : 'text-slate-600 hover:bg-slate-200 dark:text-slate-300 dark:hover:bg-slate-800'
-                }`}
+                className={toolBtn(editor.isActive('heading', { level: 1 }))}
               >
                 <Heading1 className="h-3.5 w-3.5" />
               </button>
@@ -297,50 +353,76 @@ export const RichBlockEditor: React.FC<RichBlockEditorProps> = ({
                 title="Subtítulo H2"
                 aria-label="Subtítulo H2"
                 onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}
-                className={`rounded p-1 text-xs ${
-                  editor.isActive('heading', { level: 2 })
-                    ? 'bg-emerald-600 text-white'
-                    : 'text-slate-600 hover:bg-slate-200 dark:text-slate-300 dark:hover:bg-slate-800'
-                }`}
+                className={toolBtn(editor.isActive('heading', { level: 2 }))}
               >
                 <Heading2 className="h-3.5 w-3.5" />
               </button>
               <button
                 type="button"
-                title="Negrita"
+                title="Encabezado H3"
+                aria-label="Encabezado H3"
+                onClick={() => editor.chain().focus().toggleHeading({ level: 3 }).run()}
+                className={toolBtn(editor.isActive('heading', { level: 3 }))}
+              >
+                <Heading3 className="h-3.5 w-3.5" />
+              </button>
+
+              <span className="mx-1 h-4 w-px bg-slate-300 dark:bg-slate-700" />
+
+              <button
+                type="button"
+                title="Negrita (Ctrl+B)"
                 aria-label="Negrita"
                 onClick={() => editor.chain().focus().toggleBold().run()}
-                className={`rounded p-1 text-xs ${
-                  editor.isActive('bold')
-                    ? 'bg-emerald-600 text-white'
-                    : 'text-slate-600 hover:bg-slate-200 dark:text-slate-300 dark:hover:bg-slate-800'
-                }`}
+                className={toolBtn(editor.isActive('bold'))}
               >
                 <Bold className="h-3.5 w-3.5" />
               </button>
               <button
                 type="button"
-                title="Cursiva"
+                title="Cursiva (Ctrl+I)"
                 aria-label="Cursiva"
                 onClick={() => editor.chain().focus().toggleItalic().run()}
-                className={`rounded p-1 text-xs ${
-                  editor.isActive('italic')
-                    ? 'bg-emerald-600 text-white'
-                    : 'text-slate-600 hover:bg-slate-200 dark:text-slate-300 dark:hover:bg-slate-800'
-                }`}
+                className={toolBtn(editor.isActive('italic'))}
               >
                 <Italic className="h-3.5 w-3.5" />
               </button>
               <button
                 type="button"
+                title="Subrayado (Ctrl+U)"
+                aria-label="Subrayado"
+                onClick={() => editor.chain().focus().toggleUnderline().run()}
+                className={toolBtn(editor.isActive('underline'))}
+              >
+                <UnderlineIcon className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                title="Tachado"
+                aria-label="Tachado"
+                onClick={() => editor.chain().focus().toggleStrike().run()}
+                className={toolBtn(editor.isActive('strike'))}
+              >
+                <Strikethrough className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                title="Código en línea"
+                aria-label="Código en línea"
+                onClick={() => editor.chain().focus().toggleCode().run()}
+                className={toolBtn(editor.isActive('code'))}
+              >
+                <Code className="h-3.5 w-3.5" />
+              </button>
+
+              <span className="mx-1 h-4 w-px bg-slate-300 dark:bg-slate-700" />
+
+              <button
+                type="button"
                 title="Lista con viñetas"
                 aria-label="Lista con viñetas"
                 onClick={() => editor.chain().focus().toggleBulletList().run()}
-                className={`rounded p-1 text-xs ${
-                  editor.isActive('bulletList')
-                    ? 'bg-emerald-600 text-white'
-                    : 'text-slate-600 hover:bg-slate-200 dark:text-slate-300 dark:hover:bg-slate-800'
-                }`}
+                className={toolBtn(editor.isActive('bulletList'))}
               >
                 <List className="h-3.5 w-3.5" />
               </button>
@@ -349,24 +431,16 @@ export const RichBlockEditor: React.FC<RichBlockEditorProps> = ({
                 title="Lista numerada"
                 aria-label="Lista numerada"
                 onClick={() => editor.chain().focus().toggleOrderedList().run()}
-                className={`rounded p-1 text-xs ${
-                  editor.isActive('orderedList')
-                    ? 'bg-emerald-600 text-white'
-                    : 'text-slate-600 hover:bg-slate-200 dark:text-slate-300 dark:hover:bg-slate-800'
-                }`}
+                className={toolBtn(editor.isActive('orderedList'))}
               >
                 <ListOrdered className="h-3.5 w-3.5" />
               </button>
               <button
                 type="button"
-                title="Lista de tareas"
-                aria-label="Lista de tareas"
+                title="Checklist"
+                aria-label="Checklist"
                 onClick={() => editor.chain().focus().toggleTaskList().run()}
-                className={`rounded p-1 text-xs ${
-                  editor.isActive('taskList')
-                    ? 'bg-emerald-600 text-white'
-                    : 'text-slate-600 hover:bg-slate-200 dark:text-slate-300 dark:hover:bg-slate-800'
-                }`}
+                className={toolBtn(editor.isActive('taskList'))}
               >
                 <CheckSquare className="h-3.5 w-3.5" />
               </button>
@@ -375,11 +449,7 @@ export const RichBlockEditor: React.FC<RichBlockEditorProps> = ({
                 title="Cita"
                 aria-label="Cita"
                 onClick={() => editor.chain().focus().toggleBlockquote().run()}
-                className={`rounded p-1 text-xs ${
-                  editor.isActive('blockquote')
-                    ? 'bg-emerald-600 text-white'
-                    : 'text-slate-600 hover:bg-slate-200 dark:text-slate-300 dark:hover:bg-slate-800'
-                }`}
+                className={toolBtn(editor.isActive('blockquote'))}
               >
                 <Quote className="h-3.5 w-3.5" />
               </button>
@@ -388,22 +458,31 @@ export const RichBlockEditor: React.FC<RichBlockEditorProps> = ({
                 title="Bloque de código"
                 aria-label="Bloque de código"
                 onClick={() => editor.chain().focus().toggleCodeBlock().run()}
-                className={`rounded p-1 text-xs ${
-                  editor.isActive('codeBlock')
-                    ? 'bg-emerald-600 text-white'
-                    : 'text-slate-600 hover:bg-slate-200 dark:text-slate-300 dark:hover:bg-slate-800'
-                }`}
+                className={toolBtn(editor.isActive('codeBlock'))}
               >
-                <Code className="h-3.5 w-3.5" />
+                <FileCode2 className="h-3.5 w-3.5" />
               </button>
               <button
                 type="button"
-                title="Insertar tabla 2x2"
+                title="Línea separadora"
+                aria-label="Línea separadora"
+                onClick={() => editor.chain().focus().setHorizontalRule().run()}
+                className={toolBtn(false)}
+              >
+                <Minus className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                title="Insertar tabla 3×3"
                 aria-label="Insertar tabla"
                 onClick={() =>
-                  editor.chain().focus().insertTable({ rows: 2, cols: 2, withHeaderRow: true }).run()
+                  editor
+                    .chain()
+                    .focus()
+                    .insertTable({ rows: 3, cols: 3, withHeaderRow: true })
+                    .run()
                 }
-                className="rounded p-1 text-xs text-slate-600 hover:bg-slate-200 dark:text-slate-300 dark:hover:bg-slate-800"
+                className={toolBtn(false)}
               >
                 <TableIcon className="h-3.5 w-3.5" />
               </button>
@@ -416,12 +495,16 @@ export const RichBlockEditor: React.FC<RichBlockEditorProps> = ({
           onClick={() => {
             if (rawMode) {
               editor.commands.setContent(markdownToTiptapDoc(rawText));
+              setRawMode(false);
+            } else {
+              const md = tiptapJsonToMarkdown(editor.getJSON());
+              setRawText(md);
+              setRawMode(true);
             }
-            setRawMode((m) => !m);
           }}
-          className="rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+          className="rounded border border-slate-300 px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:bg-slate-200 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
         >
-          {rawMode ? 'Vista enriquecida' : 'Editar Markdown'}
+          {rawMode ? 'Editor visual' : 'Markdown'}
         </button>
       </div>
 
@@ -432,12 +515,22 @@ export const RichBlockEditor: React.FC<RichBlockEditorProps> = ({
             setRawText(e.target.value);
             onChangeMarkdown(e.target.value);
           }}
-          rows={6}
-          aria-label="Editor Markdown del bloque libre"
-          className="w-full resize-y bg-transparent p-3 font-mono text-xs leading-relaxed text-slate-900 focus:outline-none dark:text-slate-100"
+          rows={isSheet ? 22 : 6}
+          className={`w-full resize-y bg-transparent font-mono text-xs leading-relaxed text-slate-900 focus:outline-none dark:text-slate-100 ${
+            isSheet ? 'px-8 py-6' : 'p-3'
+          }`}
         />
       ) : (
         <EditorContent editor={editor} />
+      )}
+
+      {isSheet && (
+        <div className="flex items-center justify-between border-t border-slate-100 bg-slate-50/70 px-4 py-1.5 text-[11px] text-slate-500 dark:border-slate-800 dark:bg-slate-900/60">
+          <span>Hoja libre · Compatible con Markdown y sincronización GitHub</span>
+          <span>
+            {wordCount} palabra(s) · {charCount} caracteres
+          </span>
+        </div>
       )}
     </div>
   );
