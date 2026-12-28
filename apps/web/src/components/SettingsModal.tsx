@@ -1,8 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import {
-  AlertTriangle,
   Check,
-  Cloud,
   Copy,
   CopyCheck,
   Download,
@@ -13,8 +11,6 @@ import {
   Monitor,
   Moon,
   Palette,
-  RefreshCw,
-  Server,
   Settings,
   Shield,
   Sun,
@@ -36,7 +32,6 @@ import {
 } from '@everlain/core';
 import type { AuthUser } from '../auth/authClient';
 import type { SyncStatusSnapshot } from '../sync/syncEngine';
-import { isStaticGitHubPagesHost } from '../config/apiBaseUrl';
 import { EVERLAIN_BUILD_INFO } from '../config/buildInfo';
 import { EverlainLogo } from './EverlainLogo';
 import { GitHubSyncPanel, type GitHubSyncSessionState } from './GitHubSyncPanel';
@@ -45,7 +40,6 @@ export type SettingsTabId =
   | 'account'
   | 'display'
   | 'storage'
-  | 'sync'
   | 'security'
   | 'tools'
   | 'downloads'
@@ -115,10 +109,9 @@ interface SettingsModalProps {
 }
 
 const TABS: Array<{ id: SettingsTabId; label: string; icon: React.ComponentType<{ className?: string }> }> = [
-  { id: 'account', label: 'Espacio personal', icon: User },
+  { id: 'account', label: 'Cuenta y GitHub', icon: User },
   { id: 'display', label: 'Visualización', icon: Palette },
   { id: 'storage', label: 'Almacenamiento y respaldos', icon: HardDrive },
-  { id: 'sync', label: 'Sincronización (GitHub)', icon: Cloud },
   { id: 'security', label: 'Seguridad y bloqueo', icon: Shield },
   { id: 'tools', label: 'Herramientas administrativas', icon: Wrench },
   { id: 'downloads', label: 'Descargas de escritorio', icon: Monitor },
@@ -127,14 +120,11 @@ const TABS: Array<{ id: SettingsTabId; label: string; icon: React.ComponentType<
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   initialTab = 'account',
-  user,
   deviceMode,
   darkMode,
   viewMode,
   groupedView,
   isOnline,
-  syncStatus,
-  apiBaseUrl,
   hasPin,
   categories = [],
   subcategories = [],
@@ -146,34 +136,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onToggleDarkMode,
   onChangeViewMode,
   onToggleGroupedView,
-  onChangeApiBaseUrl,
-  onSyncNow,
-  onOpenAuth,
   onOpenBackup,
   onExportBackup,
   onRestoreBackup,
   onOpenDuplicates,
   onOpenTrash,
   onOpenImporter,
-  onOpenConflicts,
   onLockNow,
   onClose,
 }) => {
   const [activeTab, setActiveTab] = useState<SettingsTabId>(initialTab);
-  const [apiInput, setApiInput] = useState(apiBaseUrl);
   const [copiedHash, setCopiedHash] = useState<string | null>(null);
-  const [apiSavedMessage, setApiSavedMessage] = useState<string | null>(null);
 
   const isTauriRuntime =
     typeof window !== 'undefined' &&
     (window.location.protocol === 'tauri:' ||
       window.location.hostname === 'tauri.localhost' ||
       window.location.hostname.endsWith('.tauri.localhost'));
-  const isStaticPages = isStaticGitHubPagesHost();
-
-  useEffect(() => {
-    setApiInput(apiBaseUrl);
-  }, [apiBaseUrl]);
 
   const copyHash = async (key: string, value: string) => {
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
@@ -223,12 +202,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           >
             {TABS.map(({ id, label, icon: Icon }) => {
               const active = activeTab === id;
-              const badge =
-                id === 'tools' && counts.trash > 0
-                  ? counts.trash
-                  : id === 'sync' && counts.conflicts > 0
-                    ? counts.conflicts
-                    : null;
+              const badge = id === 'tools' && counts.trash > 0 ? counts.trash : null;
               return (
                 <button
                   key={id}
@@ -267,35 +241,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <section className="space-y-4">
                 <div>
                   <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    Cuenta y sesión
+                    Cuenta personal y Sincronización GitHub
                   </h3>
                   <p className="mt-1 text-xs text-slate-500">
-                    Everlain funciona 100% offline sin cuenta obligatoria. Inicia sesión solo si deseas sincronizar con tu servidor autohospedado.
+                    Conecta tu repositorio privado de GitHub para guardar y sincronizar automáticamente todas tus categorías y notas cifradas con AES-256-GCM. Sin servidores propios ni suscripciones.
                   </p>
                 </div>
 
-                <div className="rounded-lg border border-slate-200 p-3.5 text-xs dark:border-slate-800">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <div className="font-semibold text-slate-900 dark:text-slate-100">
-                        {user ? user.name : 'Modo local sin cuenta'}
-                      </div>
-                      <div className="text-slate-500">
-                        {user ? user.email : 'Tus notas se guardan en este dispositivo.'}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onClose();
-                        onOpenAuth();
-                      }}
-                      className="rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
-                    >
-                      {user ? 'Gestionar cuenta y sesiones' : 'Iniciar sesión / Crear cuenta'}
-                    </button>
-                  </div>
-                </div>
+                {onRestoreBackup && (
+                  <GitHubSyncPanel
+                    isOnline={isOnline}
+                    deviceMode={deviceMode}
+                    categories={categories}
+                    subcategories={subcategories}
+                    notes={notes}
+                    session={githubSyncSession}
+                    onChangeSession={onChangeGithubSyncSession}
+                    onExportBackup={onExportBackup}
+                    onRestoreBackup={onRestoreBackup}
+                  />
+                )}
 
                 <div className="rounded-lg border border-slate-200 p-3.5 text-xs dark:border-slate-800">
                   <div className="mb-2 font-semibold text-slate-800 dark:text-slate-200">
@@ -468,144 +433,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     Abrir centro de respaldo y restauración
                   </button>
                 </div>
-              </section>
-            )}
-
-            {activeTab === 'sync' && (
-              <section className="space-y-4">
-                <div>
-                  <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    Sincronización personal cifrada (GitHub opcional)
-                  </h3>
-                  <p className="mt-1 text-xs text-slate-500">
-                    Everlain funciona 100 % offline sin servidor propio. Puedes conectar opcionalmente un repositorio privado de GitHub para respaldar y sincronizar tus notas cifradas con AES-256-GCM.
-                  </p>
-                </div>
-
-                {onRestoreBackup && (
-                  <GitHubSyncPanel
-                    isOnline={isOnline}
-                    deviceMode={deviceMode}
-                    categories={categories}
-                    subcategories={subcategories}
-                    notes={notes}
-                    session={githubSyncSession}
-                    onChangeSession={onChangeGithubSyncSession}
-                    onExportBackup={onExportBackup}
-                    onRestoreBackup={onRestoreBackup}
-                  />
-                )}
-
-                <details className="rounded-lg border border-slate-200 p-3.5 text-xs dark:border-slate-800">
-                  <summary className="cursor-pointer font-semibold text-slate-800 dark:text-slate-200">
-                    Avanzado: Servidor Everlain API propio (edición multiusuario / CouchDB)
-                  </summary>
-                  <div className="mt-3 space-y-3">
-                    {isStaticPages && !apiBaseUrl && (
-                      <div className="rounded-md border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-900 dark:border-amber-900 dark:bg-amber-950/50 dark:text-amber-200">
-                        Este modo avanzado solo es necesario si despliegas tu propio servidor <code>apps/api</code>. Para uso personal no es obligatorio.
-                      </div>
-                    )}
-
-                    <div>
-                      <label className="block font-semibold text-slate-800 dark:text-slate-200">
-                        URL del servidor Everlain API
-                      </label>
-                      <div className="mt-1.5 flex gap-2">
-                        <div className="relative flex-1">
-                          <Server className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-slate-400" />
-                          <input
-                            type="url"
-                            value={apiInput}
-                            onChange={(e) => setApiInput(e.target.value)}
-                            placeholder="http://127.0.0.1:3001 o https://everlain.tu-dominio.tld"
-                            aria-label="URL del servidor API en configuración"
-                            className="w-full rounded-md border border-slate-300 bg-white py-1.5 pr-2.5 pl-8 text-xs dark:border-slate-700 dark:bg-slate-950"
-                          />
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onChangeApiBaseUrl(apiInput);
-                            setApiSavedMessage('URL de API actualizada.');
-                            setTimeout(() => setApiSavedMessage(null), 2500);
-                          }}
-                          className="rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
-                        >
-                          Guardar URL
-                        </button>
-                      </div>
-                      {apiSavedMessage && (
-                        <p className="mt-1.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
-                          {apiSavedMessage}
-                        </p>
-                      )}
-                      <p className="mt-1.5 text-[11px] text-slate-500">
-                        URL efectiva: <code>{apiBaseUrl || '(sin servidor remoto — modo local)'}</code>
-                      </p>
-                    </div>
-
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                      <div className="rounded border border-slate-200 p-2.5 dark:border-slate-800">
-                        <div className="text-slate-500">Conectividad</div>
-                        <div className="mt-0.5 font-semibold">{isOnline ? 'En línea' : 'Sin conexión'}</div>
-                      </div>
-                      <div className="rounded border border-slate-200 p-2.5 dark:border-slate-800">
-                        <div className="text-slate-500">Cambios pendientes</div>
-                        <div className="mt-0.5 font-semibold">{syncStatus.pendingCount}</div>
-                      </div>
-                      <div className="rounded border border-slate-200 p-2.5 dark:border-slate-800">
-                        <div className="text-slate-500">Última sincronización</div>
-                        <div className="mt-0.5 font-semibold">
-                          {syncStatus.lastSyncedAt
-                            ? new Date(syncStatus.lastSyncedAt).toLocaleString()
-                            : 'Aún no sincronizado'}
-                        </div>
-                      </div>
-                    </div>
-
-                    {syncStatus.lastError && (
-                      <p role="alert" className="rounded bg-rose-50 p-2.5 text-xs text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">
-                        Último error: {syncStatus.lastError}
-                      </p>
-                    )}
-
-                    <div className="flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onClose();
-                          onOpenAuth();
-                        }}
-                        className="rounded-md border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200"
-                      >
-                        {user ? `Sesión activa (${user.name})` : 'Iniciar sesión en servidor propio'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={onSyncNow}
-                        disabled={!user || !isOnline}
-                        className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-40 dark:bg-slate-100 dark:text-slate-900"
-                      >
-                        <RefreshCw className="h-3.5 w-3.5" />
-                        Sincronizar ahora
-                      </button>
-                      {counts.conflicts > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onClose();
-                            onOpenConflicts();
-                          }}
-                          className="inline-flex items-center gap-1.5 rounded-md bg-amber-100 px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-200 dark:bg-amber-950 dark:text-amber-200"
-                        >
-                          <AlertTriangle className="h-3.5 w-3.5" />
-                          Resolver {counts.conflicts} conflicto(s)
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </details>
               </section>
             )}
 

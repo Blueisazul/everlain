@@ -8,6 +8,37 @@ import {
 import type { Category, EverlainBackup, Note, Subcategory } from './types.js';
 
 export const GITHUB_SYNC_FORMAT_VERSION = 1 as const;
+export const GITHUB_ACCOUNT_RECOVERY_PATH = 'metadata/account-recovery.json' as const;
+
+export interface GitHubAccountRecoveryFile {
+  format: 'everlain-account-recovery-v1';
+  userId: string;
+  passwordHint?: string;
+  recoveryQuestion?: string;
+  /**
+   * User's encryption passphrase wrapped with AES-256-GCM using their recovery code/secret.
+   * ZERO plaintext password and ZERO GitHub token are ever written to the repository.
+   */
+  recoveryEnvelope: EncryptedEnvelope;
+  updatedAt: string;
+}
+
+const RECOVERY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+/**
+ * Generates a high-entropy human-readable recovery code (e.g. EVRL-7K9P-M3QX-4V8W-2N6R)
+ * using CSPRNG (`crypto.getRandomValues`).
+ */
+export function generateRecoveryCode(): string {
+  const bytes = new Uint8Array(16);
+  globalThis.crypto.getRandomValues(bytes);
+  const chars = Array.from(bytes, (b) => RECOVERY_ALPHABET[b % RECOVERY_ALPHABET.length]);
+  return `EVRL-${chars.slice(0, 4).join('')}-${chars.slice(4, 8).join('')}-${chars.slice(8, 12).join('')}-${chars.slice(12, 16).join('')}`;
+}
+
+function recoveryAad(userId: string): string {
+  return `everlain-enc-v1:recovery:${userId.trim().toLowerCase()}`;
+}
 
 export type GitHubSyncState =
   | 'disabled'
@@ -356,6 +387,181 @@ export class GitHubEncryptedSyncClient {
   async getRemoteHeadSha(): Promise<string | null> {
     const head = await this.adapter.getBranchHead(this.target);
     return head?.commitSha ?? null;
+  }
+
+  /**
+   * Reads `metadata/account-recovery.json` from the private repository (hint, question,
+   * and AES-256-GCM encrypted recovery envelope). Never contains plaintext passwords or tokens.
+   */
+  async readAccountRecovery(): Promise<{
+    headCommitSha: string;
+    recovery: GitHubAccountRecoveryFile;
+  } | null> {
+    const head = await this.adapter.getBranchHead(this.target);
+    if (!head) return null;
+    const raw = await this.adapter.readFileText(
+      this.target,
+      head.commitSha,
+      GITHUB_ACCOUNT_RECOVERY_PATH
+    );
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<GitHubAccountRecoveryFile>;
+    if (parsed.format !== 'everlain-account-recovery-v1' || !parsed.userId || !parsed.recoveryEnvelope) {
+      return null;
+    }
+    return {
+      headCommitSha: head.commitSha,
+      recovery: parsed as GitHubAccountRecoveryFile,
+    };
+  }
+
+  /**
+   * Saves a protected recovery record in `metadata/account-recovery.json` inside the private repo.
+   * Wraps `passphrase` with `recoverySecret` via AES-256-GCM; never stores plaintext passwords or tokens.
+   */
+  async saveAccountRecovery(input: {
+    userId: string;
+    passphrase: string;
+    recoverySecret: string;
+    passwordHint?: string;
+    recoveryQuestion?: string;
+  }): Promise<{ commitSha: string; recovery: GitHubAccountRecoveryFile }> {
+    const normalizedUser = input.userId.trim();
+    if (!normalizedUser) {
+      throw new Error('El nombre de usuario es obligatorio.');
+    }
+    if (input.recoverySecret.trim().length < 8) {
+      throw new Error('La clave o respuesta de recuperación debe tener al menos 8 caracteres.');
+    }
+    const envelope = await encryptPayload(input.passphrase, input.recoverySecret.trim(), {
+      aad: recoveryAad(normalizedUser),
+      iterations: this.cryptoIterations,
+    });
+    const recovery: GitHubAccountRecoveryFile = {
+      format: 'everlain-account-recovery-v1',
+      userId: normalizedUser,
+      ...(input.passwordHint?.trim() ? { passwordHint: input.passwordHint.trim() } : {}),
+      ...(input.recoveryQuestion?.trim() ? { recoveryQuestion: input.recoveryQuestion.trim() } : {}),
+      recoveryEnvelope: envelope,
+      updatedAt: new Date().toISOString(),
+    };
+    const head = await this.adapter.getBranchHead(this.target);
+    const { commitSha } = await this.adapter.publishAtomicCommit({
+      target: this.target,
+      expectedParentSha: head?.commitSha ?? null,
+      message: 'everlain: update encrypted account recovery',
+      files: [
+        {
+          path: GITHUB_ACCOUNT_RECOVERY_PATH,
+          content: JSON.stringify(recovery, null, 2),
+        },
+      ],
+    });
+    return { commitSha, recovery };
+  }
+
+  /**
+   * Recovers access when the user forgot their password using the protected recovery envelope
+   * in their private GitHub repo, re-encrypting existing data under `newPassphrase` atomically.
+   */
+  async recoverAndResetPassword(input: {
+    recoverySecret: string;
+    newPassphrase: string;
+    newPasswordHint?: string;
+  }): Promise<{
+    commitSha: string;
+    userId: string;
+    backup: EverlainBackup | null;
+    revision: number;
+  }> {
+    if (input.newPassphrase.length < 8) {
+      throw new Error('La nueva contraseña debe tener al menos 8 caracteres.');
+    }
+    const existing = await this.readAccountRecovery();
+    if (!existing) {
+      throw new Error(
+        'No existe archivo de recuperación (metadata/account-recovery.json) en este repositorio.'
+      );
+    }
+    const oldPassphrase = await decryptPayload(
+      existing.recovery.recoveryEnvelope,
+      input.recoverySecret.trim(),
+      recoveryAad(existing.recovery.userId)
+    );
+
+    const downloaded = await this.downloadSnapshot(oldPassphrase);
+    const nextRecoveryEnvelope = await encryptPayload(
+      input.newPassphrase,
+      input.recoverySecret.trim(),
+      {
+        aad: recoveryAad(existing.recovery.userId),
+        iterations: this.cryptoIterations,
+      }
+    );
+    const nextRecovery: GitHubAccountRecoveryFile = {
+      ...existing.recovery,
+      ...(input.newPasswordHint !== undefined
+        ? { passwordHint: input.newPasswordHint.trim() || undefined }
+        : {}),
+      recoveryEnvelope: nextRecoveryEnvelope,
+      updatedAt: new Date().toISOString(),
+    };
+
+    const files: Array<{ path: string; content: string }> = [
+      {
+        path: GITHUB_ACCOUNT_RECOVERY_PATH,
+        content: JSON.stringify(nextRecovery, null, 2),
+      },
+    ];
+
+    let nextRevision = downloaded?.manifest.revision ?? 0;
+    if (downloaded) {
+      nextRevision = downloaded.manifest.revision + 1;
+      const snapshotId = `snap-r${nextRevision}-${Date.now()}`;
+      const snapshotPath = `snapshots/${snapshotId}.enc`;
+      const plainJson = JSON.stringify(downloaded.backup);
+      const snapshotSha256 = await sha256Hex(plainJson);
+      const encryptedSnapshot = await encryptPayload(plainJson, input.newPassphrase, {
+        aad: 'everlain-enc-v1:snapshot',
+        iterations: this.cryptoIterations,
+      });
+      const now = new Date().toISOString();
+      const manifest: GitHubSyncManifest = {
+        formatVersion: GITHUB_SYNC_FORMAT_VERSION,
+        revision: nextRevision,
+        deviceId: this.deviceId,
+        updatedAt: now,
+        latestSnapshotId: snapshotId,
+        latestSnapshotPath: snapshotPath,
+        snapshotSha256,
+        history: [
+          ...downloaded.manifest.history.slice(-19),
+          { snapshotId, path: snapshotPath, revision: nextRevision, createdAt: now },
+        ],
+      };
+      const encryptedManifest = await encryptPayload(JSON.stringify(manifest), input.newPassphrase, {
+        aad: 'everlain-enc-v1:manifest',
+        iterations: this.cryptoIterations,
+      });
+      files.push(
+        { path: snapshotPath, content: JSON.stringify(encryptedSnapshot) },
+        { path: 'manifest.enc', content: JSON.stringify(encryptedManifest) }
+      );
+    }
+
+    const { commitSha } = await this.adapter.publishAtomicCommit({
+      target: this.target,
+      expectedParentSha: existing.headCommitSha,
+      message: `everlain: password recovery rotation rev ${nextRevision}`,
+      files,
+    });
+
+    return {
+      commitSha,
+      userId: existing.recovery.userId,
+      backup: downloaded?.backup ?? null,
+      revision: nextRevision,
+    };
   }
 
   async readManifest(passphrase: string): Promise<{
