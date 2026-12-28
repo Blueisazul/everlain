@@ -39,7 +39,7 @@ import type { SyncStatusSnapshot } from '../sync/syncEngine';
 import { isStaticGitHubPagesHost } from '../config/apiBaseUrl';
 import { EVERLAIN_BUILD_INFO } from '../config/buildInfo';
 import { EverlainLogo } from './EverlainLogo';
-import { GitHubSyncPanel } from './GitHubSyncPanel';
+import { GitHubSyncPanel, type GitHubSyncSessionState } from './GitHubSyncPanel';
 
 export type SettingsTabId =
   | 'account'
@@ -82,6 +82,10 @@ interface SettingsModalProps {
   categories?: Category[];
   subcategories?: Subcategory[];
   notes?: Note[];
+  githubSyncSession?: GitHubSyncSessionState;
+  onChangeGithubSyncSession?: (
+    updater: (prev: GitHubSyncSessionState) => GitHubSyncSessionState
+  ) => void;
   counts: {
     categories: number;
     subcategories: number;
@@ -135,6 +139,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   categories = [],
   subcategories = [],
   notes = [],
+  githubSyncSession,
+  onChangeGithubSyncSession,
   counts,
   onChangeDeviceMode,
   onToggleDarkMode,
@@ -482,6 +488,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     categories={categories}
                     subcategories={subcategories}
                     notes={notes}
+                    session={githubSyncSession}
+                    onChangeSession={onChangeGithubSyncSession}
                     onExportBackup={onExportBackup}
                     onRestoreBackup={onRestoreBackup}
                   />

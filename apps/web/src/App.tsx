@@ -67,6 +67,10 @@ import { TrashModal } from './components/TrashModal';
 import { BackupRestoreModal } from './components/BackupRestoreModal';
 import { DuplicatesModal } from './components/DuplicatesModal';
 import { EverlainLogo } from './components/EverlainLogo';
+import {
+  INITIAL_GITHUB_SYNC_SESSION,
+  type GitHubSyncSessionState,
+} from './components/GitHubSyncPanel';
 import type { SettingsTabId } from './components/SettingsModal';
 
 const LazySettingsModal = React.lazy(() =>
@@ -79,6 +83,25 @@ const LazyDocumentView = React.lazy(() =>
 const INACTIVITY_LOCK_MS = 15 * 60 * 1000;
 const PIN_STORAGE_KEY = 'everlain_lock_pin_v1';
 const THEME_STORAGE_KEY = 'everlain_theme_v1';
+const GITHUB_REPO_CONFIG_KEY = 'everlain_github_repo_v1';
+
+function readStoredGithubRepoConfig(): Pick<GitHubSyncSessionState, 'enabled' | 'repoSlug' | 'branch'> {
+  if (typeof localStorage === 'undefined') {
+    return { enabled: false, repoSlug: '', branch: 'main' };
+  }
+  try {
+    const raw = localStorage.getItem(GITHUB_REPO_CONFIG_KEY);
+    if (!raw) return { enabled: false, repoSlug: '', branch: 'main' };
+    const parsed = JSON.parse(raw) as Partial<Pick<GitHubSyncSessionState, 'enabled' | 'repoSlug' | 'branch'>>;
+    return {
+      enabled: Boolean(parsed.enabled),
+      repoSlug: typeof parsed.repoSlug === 'string' ? parsed.repoSlug : '',
+      branch: typeof parsed.branch === 'string' && parsed.branch.trim() ? parsed.branch : 'main',
+    };
+  } catch {
+    return { enabled: false, repoSlug: '', branch: 'main' };
+  }
+}
 
 type SortOrderMode = 'manual' | 'alpha' | 'recent';
 
@@ -169,6 +192,39 @@ export function App() {
   const [dbReady, setDbReady] = useState(false);
   const [pinRecord, setPinRecord] = useState<StoredPinRecord | null>(() => readStoredPin());
   const [customApiUrl, setCustomApiUrl] = useState<string>(() => getStoredApiBaseUrl());
+  const [githubSyncSession, setGithubSyncSession] = useState<GitHubSyncSessionState>(() => {
+    const stored = readStoredGithubRepoConfig();
+    return {
+      ...INITIAL_GITHUB_SYNC_SESSION,
+      ...stored,
+      syncState: stored.enabled ? 'disconnected' : 'disabled',
+    };
+  });
+
+  const handleUpdateGithubSyncSession = useCallback(
+    (updater: (prev: GitHubSyncSessionState) => GitHubSyncSessionState) => {
+      setGithubSyncSession((prev) => {
+        const next = updater(prev);
+        // Persist ONLY non-secret repo coordinates in personal mode; NEVER write token or passphrase!
+        if (deviceMode === 'personal' && typeof localStorage !== 'undefined') {
+          try {
+            localStorage.setItem(
+              GITHUB_REPO_CONFIG_KEY,
+              JSON.stringify({
+                enabled: next.enabled,
+                repoSlug: next.repoSlug,
+                branch: next.branch,
+              })
+            );
+          } catch {
+            // ignore storage quota errors
+          }
+        }
+        return next;
+      });
+    },
+    [deviceMode]
+  );
 
   const [user, setUser] = useState<AuthUser | null>(null);
   const [currentSessionId, setCurrentSessionId] = useState<string | null>(null);
@@ -913,7 +969,13 @@ export function App() {
     );
   };
 
-  const syncLabel = !isOnline ? 'Offline' : user ? 'Sincronizado' : 'Local';
+  const syncLabel = !isOnline
+    ? 'Offline'
+    : githubSyncSession.syncState === 'connected'
+      ? 'GitHub'
+      : user
+        ? 'Sincronizado'
+        : 'Local';
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
@@ -1677,6 +1739,8 @@ export function App() {
             categories={categories}
             subcategories={subcategories}
             notes={notes}
+            githubSyncSession={githubSyncSession}
+            onChangeGithubSyncSession={handleUpdateGithubSyncSession}
             counts={{
               categories: categories.length,
               subcategories: subcategories.length,

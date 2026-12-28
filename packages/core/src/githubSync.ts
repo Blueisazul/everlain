@@ -168,9 +168,31 @@ export class FetchGitHubApiAdapter implements GitHubApiAdapter {
 
   async publishAtomicCommit(input: GitHubCommitPublishInput): Promise<{ commitSha: string }> {
     const base = `/repos/${encodeURIComponent(input.target.owner)}/${encodeURIComponent(input.target.repo)}`;
-    const head = await this.getBranchHead(input.target);
+    let head = await this.getBranchHead(input.target);
     if ((head?.commitSha ?? null) !== input.expectedParentSha) {
       throw new GitHubConflictError();
+    }
+
+    // GitHub's Git Data API returns HTTP 409 on a completely empty (0-commit) repository.
+    // Bootstrap the branch cleanly with metadata/format-version.json via Contents API first.
+    if (!head) {
+      const metaFile = input.files.find((f) => f.path === 'metadata/format-version.json') ?? {
+        path: 'metadata/format-version.json',
+        content: JSON.stringify({ format: 'everlain-github-sync', version: GITHUB_SYNC_FORMAT_VERSION }, null, 2),
+      };
+      const base64Content =
+        typeof Buffer !== 'undefined'
+          ? Buffer.from(metaFile.content, 'utf-8').toString('base64')
+          : btoa(unescape(encodeURIComponent(metaFile.content)));
+      await this.request(`${base}/contents/${metaFile.path}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          message: 'everlain: init encrypted store',
+          content: base64Content,
+          branch: input.target.branch,
+        }),
+      });
+      head = await this.getBranchHead(input.target);
     }
 
     const treeEntries: Array<{ path: string; mode: '100644'; type: 'blob'; sha: string }> = [];
@@ -327,6 +349,15 @@ export class GitHubEncryptedSyncClient {
     private readonly cryptoIterations?: number
   ) {}
 
+  /**
+   * Returns the branch HEAD commit SHA even when the repo has an initial commit (e.g. README)
+   * and does not yet contain `manifest.enc`.
+   */
+  async getRemoteHeadSha(): Promise<string | null> {
+    const head = await this.adapter.getBranchHead(this.target);
+    return head?.commitSha ?? null;
+  }
+
   async readManifest(passphrase: string): Promise<{
     headCommitSha: string;
     manifest: GitHubSyncManifest;
@@ -376,11 +407,16 @@ export class GitHubEncryptedSyncClient {
     passphrase: string;
     expectedHeadSha: string | null;
   }): Promise<GitHubSyncResult> {
-    const currentRemote = await this.readManifest(input.passphrase);
-    const actualHeadSha = currentRemote?.headCommitSha ?? null;
+    const head = await this.adapter.getBranchHead(this.target);
+    const actualHeadSha = head?.commitSha ?? null;
+    const currentRemote = head ? await this.readManifest(input.passphrase) : null;
 
     // Concurrent remote update detected before publish -> never silently overwrite!
-    if (actualHeadSha !== input.expectedHeadSha) {
+    // Note: if the remote repo has an initial commit (e.g. README) with NO manifest.enc yet,
+    // allow publishing revision 1 cleanly on top of actualHeadSha without a false conflict #0.
+    const isInitialEverlainBootstrapOnExistingBranch =
+      currentRemote === null && input.expectedHeadSha === null;
+    if (actualHeadSha !== input.expectedHeadSha && !isInitialEverlainBootstrapOnExistingBranch) {
       const downloaded = await this.downloadSnapshot(input.passphrase);
       const conflicts = downloaded
         ? detectGitHubNoteConflicts(input.dataset.notes, downloaded.backup.notes)
@@ -393,6 +429,8 @@ export class GitHubEncryptedSyncClient {
         conflicts,
       };
     }
+
+    const parentShaForCommit = actualHeadSha;
 
     const nextRevision = (currentRemote?.manifest.revision ?? 0) + 1;
     const snapshotId = `snap-r${nextRevision}-${Date.now()}`;
@@ -440,7 +478,7 @@ export class GitHubEncryptedSyncClient {
     try {
       const { commitSha } = await this.adapter.publishAtomicCommit({
         target: this.target,
-        expectedParentSha: input.expectedHeadSha,
+        expectedParentSha: parentShaForCommit,
         // Generic commit message with ZERO note titles or sensitive metadata
         message: `everlain: encrypted sync rev ${nextRevision}`,
         files: [
