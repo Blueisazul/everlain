@@ -21,17 +21,18 @@ describe('Mission 04 Bloque 7 — GitHubSyncPanel UI & Zero-LocalStorage Secret 
     expect(screen.getByText('No conectada')).toBeTruthy();
 
     const tokenInput = screen.getByPlaceholderText(/github_pat_/i) as HTMLInputElement;
-    const passInput = screen.getByPlaceholderText(/Clave exclusiva de cifrado/i) as HTMLInputElement;
+    const passInput = screen.getByPlaceholderText(/Mínimo 8 caracteres/i) as HTMLInputElement;
 
     fireEvent.change(tokenInput, { target: { value: 'ghp_ephemeral_test_token_12345' } });
     fireEvent.change(passInput, { target: { value: 'ClaveSeparadaTest#2026' } });
 
-    // Security invariant: ZERO tokens or passphrases persisted in localStorage
+    // Security invariant: ZERO plaintext tokens or passphrases persisted in localStorage
     expect(localStorage.length).toBe(0);
 
-    // Disconnect wipes in-memory inputs immediately
-    fireEvent.click(screen.getByRole('button', { name: /Desconectar/i }));
-    expect(tokenInput.value).toBe('');
-    expect(passInput.value).toBe('');
+    // Deactivating wipes in-memory inputs immediately
+    fireEvent.click(screen.getByRole('button', { name: 'Desactivar' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Activar' }));
+    expect((screen.getByPlaceholderText(/github_pat_/i) as HTMLInputElement).value).toBe('');
+    expect((screen.getByPlaceholderText(/Mínimo 8 caracteres/i) as HTMLInputElement).value).toBe('');
   });
 });

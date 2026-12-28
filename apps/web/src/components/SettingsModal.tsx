@@ -485,6 +485,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 {onRestoreBackup && (
                   <GitHubSyncPanel
                     isOnline={isOnline}
+                    deviceMode={deviceMode}
                     categories={categories}
                     subcategories={subcategories}
                     notes={notes}
