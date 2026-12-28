@@ -78,7 +78,12 @@ interface GitHubSyncPanelProps {
   onExportBackup: () => void;
   onRestoreBackup: (
     backup: EverlainBackup,
-    options: { mode: BackupRestoreMode; confirmReplace: boolean }
+    options: {
+      mode: BackupRestoreMode;
+      confirmReplace: boolean;
+      preferNewerByTimestamp?: boolean;
+      skipAutoSync?: boolean;
+    }
   ) => Promise<void>;
 }
 
@@ -245,7 +250,13 @@ export const GitHubSyncPanel: React.FC<GitHubSyncPanelProps> = ({
       }
 
       // Automatically recover all remote categories, subcategories, and notes
-      await onRestoreBackup(remote.backup, { mode: 'merge', confirmReplace: false });
+      // applying newer timestamps and deduplicating empty local seed categories
+      await onRestoreBackup(remote.backup, {
+        mode: 'merge',
+        confirmReplace: false,
+        preferNewerByTimestamp: true,
+        skipAutoSync: true,
+      });
       updateSession((p) => ({
         ...p,
         enabled: true,
@@ -256,7 +267,7 @@ export const GitHubSyncPanel: React.FC<GitHubSyncPanelProps> = ({
         passphrase: creds.passphrase,
         headSha: activeHeadSha,
         syncState: 'connected',
-        lastResult: `Sesión iniciada como ${creds.userId} · Recuperados ${remote.backup.categories.length} categorías y ${remote.backup.notes.length} notas (rev #${remote.manifest.revision}).`,
+        lastResult: `Sesión iniciada como ${creds.userId} · Recuperados ${remote.backup.categories.filter((c) => !c._deleted).length} categorías y ${remote.backup.notes.filter((n) => !n._deleted).length} notas (rev #${remote.manifest.revision}).`,
       }));
     } catch (err) {
       updateSession((p) => ({
@@ -384,7 +395,12 @@ export const GitHubSyncPanel: React.FC<GitHubSyncPanelProps> = ({
       }
 
       if (result.backup) {
-        await onRestoreBackup(result.backup, { mode: 'merge', confirmReplace: false });
+        await onRestoreBackup(result.backup, {
+          mode: 'merge',
+          confirmReplace: false,
+          preferNewerByTimestamp: true,
+          skipAutoSync: true,
+        });
       }
 
       updateSession((p) => ({
@@ -504,8 +520,41 @@ export const GitHubSyncPanel: React.FC<GitHubSyncPanelProps> = ({
     }
   };
 
+  const handleDownloadKeyFile = () => {
+    if (!storedVault) return;
+    const code = encodePortableVaultCode(storedVault);
+    const blob = new Blob([code], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `everlain-${(storedVault.userId || 'personal').toLowerCase()}.everlain-key`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setCopiedCode(true);
+    setTimeout(() => setCopiedCode(false), 2500);
+  };
+
+  const handleLoadKeyFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = (await file.text()).trim();
+      setPortableInput(text);
+      setErrorMsg(null);
+    } catch {
+      setErrorMsg('No se pudo leer el archivo .everlain-key.');
+    } finally {
+      e.target.value = '';
+    }
+  };
+
   const badge = STATE_LABELS[effectiveState];
-  const isConnected = effectiveState === 'connected' || effectiveState === 'syncing';
+  // Keep user connected during conflict so they are NEVER kicked back to login screen!
+  const isConnected =
+    (effectiveState === 'connected' ||
+      effectiveState === 'syncing' ||
+      effectiveState === 'conflict') &&
+    Boolean(token && passphrase);
 
   return (
     <div className="space-y-3 rounded-lg border border-slate-200 p-3.5 text-xs dark:border-slate-800">
@@ -612,17 +661,12 @@ export const GitHubSyncPanel: React.FC<GitHubSyncPanelProps> = ({
             {storedVault && (
               <button
                 type="button"
-                onClick={() =>
-                  void copyToClipboard(encodePortableVaultCode(storedVault), () => {
-                    setCopiedCode(true);
-                    setTimeout(() => setCopiedCode(false), 2500);
-                  })
-                }
+                onClick={handleDownloadKeyFile}
                 className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 px-3 py-1.5 text-xs font-medium hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
-                title="Copia un código cifrado para abrir tu sesión rápidamente en otro navegador"
+                title="Descarga un archivo cifrado (.everlain-key) de 1 KB para iniciar sesión en otro dispositivo sin copiar códigos largos"
               >
-                {copiedCode ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
-                {copiedCode ? 'Código portátil copiado' : 'Copiar código para otro navegador'}
+                {copiedCode ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Download className="h-3.5 w-3.5" />}
+                {copiedCode ? 'Archivo .everlain-key descargado' : 'Descargar llave cifrada (.everlain-key)'}
               </button>
             )}
             <button
@@ -965,8 +1009,19 @@ export const GitHubSyncPanel: React.FC<GitHubSyncPanelProps> = ({
             </form>
           ) : (
             <form onSubmit={(e) => void handleImportPortableCode(e)} className="space-y-2.5">
+              <div className="rounded border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-700 dark:bg-slate-950">
+                <div className="mb-1.5 text-[11px] font-medium text-slate-700 dark:text-slate-300">
+                  Opción rápida: selecciona tu archivo <code>.everlain-key</code> (o pega el código)
+                </div>
+                <input
+                  type="file"
+                  accept=".everlain-key,.txt"
+                  onChange={(e) => void handleLoadKeyFile(e)}
+                  className="block w-full text-[11px] text-slate-600 file:mr-2 file:rounded file:border-0 file:bg-emerald-600 file:px-2.5 file:py-1 file:text-[11px] file:font-semibold file:text-white hover:file:bg-emerald-700 dark:text-slate-300"
+                />
+              </div>
               <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
-                Código portátil cifrado (copiado desde tu otro navegador)
+                Código portátil cifrado (se rellena automáticamente al cargar .everlain-key)
                 <input
                   type="text"
                   required

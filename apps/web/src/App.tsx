@@ -204,6 +204,8 @@ export function App() {
     (updater: (prev: GitHubSyncSessionState) => GitHubSyncSessionState) => {
       setGithubSyncSession((prev) => {
         const next = updater(prev);
+        // Keep ref synchronously up to date so rapid edits NEVER push a stale headSha!
+        githubSessionRef.current = next;
         // Persist ONLY non-secret repo coordinates in personal mode; NEVER write token or passphrase!
         if (deviceMode === 'personal' && typeof localStorage !== 'undefined') {
           try {
@@ -277,32 +279,45 @@ export function App() {
       const parts = current.repoSlug.trim().split('/').filter(Boolean);
       if (parts.length !== 2) return;
 
-      setGithubSyncSession((p) => ({ ...p, syncState: 'syncing' }));
+      handleUpdateGithubSyncSession((p) => ({ ...p, syncState: 'syncing' }));
       try {
-        const [cats, subs, allNotes] = await Promise.all([
-          repo.listCategories(),
-          repo.listSubcategories(),
-          repo.listNotes(),
-        ]);
+        const fullExport = await repo.exportAllForSync();
         const client = new GitHubEncryptedSyncClient(
           new FetchGitHubApiAdapter(current.token.trim()),
           { owner: parts[0], repo: parts[1], branch: current.branch.trim() || 'main' },
           `everlain-${current.userId || 'personal'}`
         );
-        const res = await client.pushEncryptedSnapshot({
-          dataset: { categories: cats, subcategories: subs, notes: allNotes },
+        let res = await client.pushEncryptedSnapshot({
+          dataset: fullExport,
           passphrase: current.passphrase,
           expectedHeadSha: current.headSha,
         });
+
+        // If remote advanced with ZERO conflicting note edits, auto-merge and retry once cleanly!
+        if (res.status === 'conflict' && res.remoteBackup && (res.conflicts?.length ?? 0) === 0) {
+          await repo.restoreBackup(res.remoteBackup, {
+            mode: 'merge',
+            confirmReplace: false,
+            preferNewerByTimestamp: true,
+          });
+          await refreshData();
+          const mergedExport = await repo.exportAllForSync();
+          res = await client.pushEncryptedSnapshot({
+            dataset: mergedExport,
+            passphrase: current.passphrase,
+            expectedHeadSha: res.headCommitSha,
+          });
+        }
+
         if (res.status === 'conflict') {
-          setGithubSyncSession((p) => ({
+          handleUpdateGithubSyncSession((p) => ({
             ...p,
             syncState: 'conflict',
-            lastResult: `Conflicto detectado con revisión #${res.revision}. Abre Configuración → Sincronización para revisar.`,
+            lastResult: `Conflicto detectado con revisión #${res.revision}. Abre Cuenta y GitHub para fusionar.`,
           }));
           return;
         }
-        setGithubSyncSession((p) => ({
+        handleUpdateGithubSyncSession((p) => ({
           ...p,
           headSha: res.headCommitSha,
           syncState: 'connected',
@@ -310,7 +325,7 @@ export function App() {
         }));
         setSavedIndicator('Sincronizado con GitHub');
       } catch (err) {
-        setGithubSyncSession((p) => ({
+        handleUpdateGithubSyncSession((p) => ({
           ...p,
           syncState: 'connected',
           lastResult: `Guardado localmente (reintento GitHub pendiente: ${err instanceof Error ? err.message : 'red'}).`,
@@ -859,17 +874,28 @@ export function App() {
 
   const handleRestoreBackup = async (
     backup: EverlainBackup,
-    options: { mode: BackupRestoreMode; confirmReplace: boolean }
+    options: {
+      mode: BackupRestoreMode;
+      confirmReplace: boolean;
+      preferNewerByTimestamp?: boolean;
+      skipAutoSync?: boolean;
+    }
   ) => {
     const repo = repoRef.current;
     if (!repo) return;
     const summary = await repo.restoreBackup(backup, options);
-    markSaved();
+    if (!options.skipAutoSync) {
+      markSaved();
+    } else {
+      setSavedIndicator('Sincronizado con GitHub');
+    }
     await refreshData();
     setStatusBanner(
-      `Respaldo aplicado: +${summary.addedCategories} categorías, +${summary.addedSubcategories} subcategorías, +${summary.addedNotes} notas (${summary.skippedExisting} omitidos).`
+      `Datos actualizados: ${summary.addedCategories} cat, ${summary.addedSubcategories} sub, ${summary.addedNotes} notas.`
     );
-    triggerSyncIfAuthenticated();
+    if (!options.skipAutoSync) {
+      triggerSyncIfAuthenticated();
+    }
   };
 
   const renderNoteCollection = (list: Note[]) => {

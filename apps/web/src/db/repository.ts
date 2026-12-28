@@ -606,6 +606,27 @@ export class EverlainRepository {
   }
 
   /**
+   * Returns all categories, subcategories, and notes INCLUDING soft-deleted tombstones
+   * so cloud sync propagates both edits and deletions accurately across devices.
+   */
+  async exportAllForSync(): Promise<{
+    categories: Category[];
+    subcategories: Subcategory[];
+    notes: Note[];
+  }> {
+    const [catDocs, subDocs, noteDocs] = await Promise.all([
+      this.db.categories.find().exec(),
+      this.db.subcategories.find().exec(),
+      this.db.notes.find().exec(),
+    ]);
+    return {
+      categories: catDocs.map((d) => toCategory(d.toJSON())),
+      subcategories: subDocs.map((d) => toSubcategory(d.toJSON())),
+      notes: noteDocs.map((d) => toNote(d.toJSON())),
+    };
+  }
+
+  /**
    * Transactional structural backup restoration with pre-write integrity validation
    * and automatic rollback on failure.
    */
@@ -614,6 +635,12 @@ export class EverlainRepository {
     options: {
       mode?: BackupRestoreMode;
       confirmReplace?: boolean;
+      /**
+       * When true (used by GitHub cloud sync pull), updates existing records if
+       * the incoming remote version has a newer `updatedAt` timestamp and removes
+       * duplicate empty seeded categories with the same normalized name.
+       */
+      preferNewerByTimestamp?: boolean;
       /** Internal test hook to simulate mid-write failure and verify rollback */
       _failAtNoteIndex?: number;
     } = {}
@@ -649,9 +676,13 @@ export class EverlainRepository {
       this.db.pending_mutations.find().exec().then((docs) => docs.map((d) => ({ ...d.toJSON() }))),
     ]);
 
+    const existingCatById = new Map(snapCats.map((c) => [c.id, c]));
+    const existingSubById = new Map(snapSubs.map((s) => [s.id, s]));
+    const existingNoteById = new Map(snapNotes.map((n) => [n.id, n]));
     const existingCatIds = new Set(snapCats.filter((c) => !c.isDeleted).map((c) => c.id));
     const existingSubIds = new Set(snapSubs.filter((s) => !s.isDeleted).map((s) => s.id));
     const existingNoteIds = new Set(snapNotes.filter((n) => !n.isDeleted).map((n) => n.id));
+    const preferNewer = Boolean(options.preferNewerByTimestamp);
 
     const clearAllCollections = async () => {
       const [cDocs, sDocs, nDocs, pDocs] = await Promise.all([
@@ -684,25 +715,64 @@ export class EverlainRepository {
         await clearAllCollections();
       }
 
+      // When syncing from remote GitHub, deduplicate empty local seed categories
+      // (e.g. default "General" with a different local UUID) so categories never duplicate.
+      if (mode === 'merge' && preferNewer && backup.categories.length > 0) {
+        const incomingNames = new Set(
+          backup.categories.filter((c) => !c._deleted).map((c) => c.name.trim().toLowerCase())
+        );
+        const incomingCatIds = new Set(backup.categories.map((c) => c.id));
+        for (const localCat of snapCats) {
+          if (localCat.isDeleted || incomingCatIds.has(localCat.id)) continue;
+          if (!incomingNames.has(localCat.name.trim().toLowerCase())) continue;
+          const localNotesInCat = snapNotes.filter(
+            (n) => !n.isDeleted && n.categoryId === localCat.id
+          );
+          if (localNotesInCat.length === 0) {
+            // Remove empty duplicate seed subcategories + category
+            const dupSubs = await this.db.subcategories
+              .find({ selector: { categoryId: localCat.id } })
+              .exec();
+            for (const sDoc of dupSubs) await sDoc.remove();
+            const catDoc = await this.db.categories.findOne(localCat.id).exec();
+            if (catDoc) await catDoc.remove();
+          }
+        }
+      }
+
       for (const cat of backup.categories) {
-        if (mode === 'merge' && existingCatIds.has(cat.id)) {
-          skippedExisting += 1;
+        const existingLocal = existingCatById.get(cat.id);
+        if (mode === 'merge' && existingLocal) {
+          if (preferNewer && cat.updatedAt > existingLocal.updatedAt) {
+            const entity: Category = { ...cat, ownerId: this.ownerId };
+            await this.upsertRawEntity('categories', entity);
+            addedCategories += 1;
+          } else if (existingCatIds.has(cat.id)) {
+            skippedExisting += 1;
+          }
           continue;
         }
         const entity: Category = { ...cat, ownerId: this.ownerId };
         await this.upsertRawEntity('categories', entity);
-        await this.enqueueMutation('categories', entity, 0);
+        if (!preferNewer) await this.enqueueMutation('categories', entity, 0);
         addedCategories += 1;
       }
 
       for (const sub of backup.subcategories) {
-        if (mode === 'merge' && existingSubIds.has(sub.id)) {
-          skippedExisting += 1;
+        const existingLocal = existingSubById.get(sub.id);
+        if (mode === 'merge' && existingLocal) {
+          if (preferNewer && sub.updatedAt > existingLocal.updatedAt) {
+            const entity: Subcategory = { ...sub, ownerId: this.ownerId };
+            await this.upsertRawEntity('subcategories', entity);
+            addedSubcategories += 1;
+          } else if (existingSubIds.has(sub.id)) {
+            skippedExisting += 1;
+          }
           continue;
         }
         const entity: Subcategory = { ...sub, ownerId: this.ownerId };
         await this.upsertRawEntity('subcategories', entity);
-        await this.enqueueMutation('subcategories', entity, 0);
+        if (!preferNewer) await this.enqueueMutation('subcategories', entity, 0);
         addedSubcategories += 1;
       }
 
@@ -711,13 +781,20 @@ export class EverlainRepository {
           throw new Error('Error simulado durante la escritura transaccional de respaldo.');
         }
         const note = backup.notes[i];
-        if (mode === 'merge' && existingNoteIds.has(note.id)) {
-          skippedExisting += 1;
+        const existingLocal = existingNoteById.get(note.id);
+        if (mode === 'merge' && existingLocal) {
+          if (preferNewer && note.updatedAt > existingLocal.updatedAt) {
+            const entity: Note = { ...note, ownerId: this.ownerId };
+            await this.upsertRawEntity('notes', entity);
+            addedNotes += 1;
+          } else if (existingNoteIds.has(note.id)) {
+            skippedExisting += 1;
+          }
           continue;
         }
         const entity: Note = { ...note, ownerId: this.ownerId };
         await this.upsertRawEntity('notes', entity);
-        await this.enqueueMutation('notes', entity, 0);
+        if (!preferNewer) await this.enqueueMutation('notes', entity, 0);
         addedNotes += 1;
       }
 

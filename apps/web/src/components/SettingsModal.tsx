@@ -98,7 +98,12 @@ interface SettingsModalProps {
   onExportBackup: () => void;
   onRestoreBackup?: (
     backup: EverlainBackup,
-    options: { mode: BackupRestoreMode; confirmReplace: boolean }
+    options: {
+      mode: BackupRestoreMode;
+      confirmReplace: boolean;
+      preferNewerByTimestamp?: boolean;
+      skipAutoSync?: boolean;
+    }
   ) => Promise<void>;
   onOpenDuplicates: () => void;
   onOpenTrash: () => void;

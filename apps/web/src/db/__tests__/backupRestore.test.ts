@@ -199,4 +199,97 @@ describe('TASK UX-01.2 — Structural Backup/Restore in RxDB (empty, merge, repl
       await destroyEverlainDatabase(db);
     }
   });
+
+  it('deduplicates empty seeded categories and applies newer remote edits when preferNewerByTimestamp is true', async () => {
+    const db = await openEverlainDatabase({
+      name: `sync_merge_${Date.now()}`,
+      deviceMode: 'public',
+    });
+
+    try {
+      const repo = new EverlainRepository(db, 'santi');
+      // Seed an empty local "General" category with a different UUID
+      const localSeedCat = await repo.createCategory('General');
+      await repo.createSubcategory(localSeedCat.id, 'Inbox');
+
+      const remoteBackup = createBackupBundle({
+        categories: [
+          {
+            id: 'remote-cat-general',
+            ownerId: 'santi',
+            name: 'General',
+            sortOrder: 0,
+            revision: 2,
+            createdAt: '2026-12-27T00:00:00.000Z',
+            updatedAt: '2026-12-28T01:00:00.000Z',
+            _deleted: false,
+          },
+        ],
+        subcategories: [
+          {
+            id: 'remote-sub-inbox',
+            ownerId: 'santi',
+            categoryId: 'remote-cat-general',
+            name: 'Inbox',
+            sortOrder: 0,
+            revision: 2,
+            createdAt: '2026-12-27T00:00:00.000Z',
+            updatedAt: '2026-12-28T01:00:00.000Z',
+            _deleted: false,
+          },
+        ],
+        notes: [
+          {
+            id: 'remote-note-1',
+            ownerId: 'santi',
+            categoryId: 'remote-cat-general',
+            subcategoryId: 'remote-sub-inbox',
+            content: 'Versión inicial',
+            comment: '',
+            sortOrder: 0,
+            revision: 1,
+            createdAt: '2026-12-27T00:00:00.000Z',
+            updatedAt: '2026-12-28T01:00:00.000Z',
+            _deleted: false,
+          },
+        ],
+      });
+
+      await repo.restoreBackup(remoteBackup, {
+        mode: 'merge',
+        confirmReplace: false,
+        preferNewerByTimestamp: true,
+      });
+
+      // Empty local seed "General" was deduplicated -> only 1 "General" category exists!
+      const catsAfterPull1 = await repo.listCategories();
+      expect(catsAfterPull1).toHaveLength(1);
+      expect(catsAfterPull1[0].id).toBe('remote-cat-general');
+
+      // Now a newer remote update arrives for the same note ID
+      const newerRemoteBackup = createBackupBundle({
+        categories: remoteBackup.categories,
+        subcategories: remoteBackup.subcategories,
+        notes: [
+          {
+            ...remoteBackup.notes[0],
+            content: 'Versión actualizada más reciente',
+            updatedAt: '2026-12-28T05:00:00.000Z',
+          },
+        ],
+      });
+
+      await repo.restoreBackup(newerRemoteBackup, {
+        mode: 'merge',
+        confirmReplace: false,
+        preferNewerByTimestamp: true,
+      });
+
+      const notesAfterPull2 = await repo.listNotes();
+      expect(notesAfterPull2).toHaveLength(1);
+      expect(notesAfterPull2[0].content).toBe('Versión actualizada más reciente');
+    } finally {
+      await destroyEverlainDatabase(db);
+    }
+  });
 });
