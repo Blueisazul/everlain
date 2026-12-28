@@ -45,7 +45,6 @@ import {
 } from '@everlain/core';
 import {
   closeEverlainDatabase,
-  destroyEverlainDatabase,
   openEverlainDatabase,
   type EverlainDatabase,
 } from './db/database';
@@ -62,7 +61,6 @@ import { NoteEditorModal } from './components/NoteEditorModal';
 import { CollectionEditor } from './components/CollectionEditor';
 import { ImporterModal } from './components/ImporterModal';
 import { ConflictModal } from './components/ConflictModal';
-import { AuthModal } from './components/AuthModal';
 import { LockScreen, type StoredPinRecord } from './components/LockScreen';
 import { ConfirmDialog, type ConfirmDialogState } from './components/ConfirmDialog';
 import { TrashModal } from './components/TrashModal';
@@ -182,7 +180,6 @@ export function App() {
   const [collectionEditorOpen, setCollectionEditorOpen] = useState(false);
   const [importerOpen, setImporterOpen] = useState(false);
   const [conflictsOpen, setConflictsOpen] = useState(false);
-  const [authModalOpen, setAuthModalOpen] = useState(false);
   const [trashOpen, setTrashOpen] = useState(false);
   const [backupModalOpen, setBackupModalOpen] = useState(false);
   const [duplicatesOpen, setDuplicatesOpen] = useState(false);
@@ -229,7 +226,6 @@ export function App() {
   );
 
   const [user, setUser] = useState<AuthUser | null>(null);
-  const [currentSessionId, setCurrentSessionId] = useState<string | null>(null);
   const [isOnline, setIsOnline] = useState(
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
@@ -424,7 +420,6 @@ export function App() {
 
         if (active && sessionInfo.authenticated && sessionInfo.user) {
           setUser(sessionInfo.user);
-          setCurrentSessionId(sessionInfo.session?.id ?? null);
           repo.setOwnerId(sessionInfo.user.id);
           void syncEngine.syncOnce();
         }
@@ -877,49 +872,6 @@ export function App() {
     triggerSyncIfAuthenticated();
   };
 
-  const handleAuthChanged = async (
-    nextUser: AuthUser | null,
-    nextSessionId: string | null = null
-  ) => {
-    setUser(nextUser);
-    setCurrentSessionId(nextSessionId);
-    if (!nextUser && deviceMode === 'public' && dbRef.current) {
-      syncRef.current?.dispose();
-      await destroyEverlainDatabase(dbRef.current);
-      dbRef.current = null;
-      sessionStorage.clear();
-      setQuickContent('');
-      setQuickComment('');
-      setGlobalQuery('');
-      setContextQuery('');
-      setEditingNote(null);
-      setCollectionEditorOpen(false);
-      setSelectedNoteIds(new Set());
-
-      const freshDb = await openEverlainDatabase({ deviceMode: 'public' });
-      const freshRepo = new EverlainRepository(freshDb, 'local');
-      const freshSync = new EverlainSyncEngine(
-        freshRepo,
-        new HttpSyncTransport(apiBaseUrl),
-        'public'
-      );
-      freshSync.subscribe((snapshot) => {
-        setSyncStatus(snapshot);
-        void refreshData();
-      });
-      dbRef.current = freshDb;
-      repoRef.current = freshRepo;
-      syncRef.current = freshSync;
-      await refreshData();
-      setStatusBanner('Sesión cerrada y datos temporales eliminados.');
-      return;
-    }
-    if (nextUser && repoRef.current) {
-      repoRef.current.setOwnerId(nextUser.id);
-      void syncRef.current?.syncOnce();
-    }
-  };
-
   const renderNoteCollection = (list: Note[]) => {
     const tagNotes = list.filter((n) => resolveNoteRepresentation(n, viewMode) === 'tag');
     const rowNotes = list.filter((n) => resolveNoteRepresentation(n, viewMode) === 'row');
@@ -1054,11 +1006,11 @@ export function App() {
 
   const syncLabel = !isOnline
     ? 'Offline'
-    : githubSyncSession.syncState === 'connected'
-      ? 'GitHub'
-      : user
-        ? 'Sincronizado'
-        : 'Local';
+    : githubSyncSession.syncState === 'syncing'
+      ? 'Sincronizando...'
+      : githubSyncSession.syncState === 'connected'
+        ? `${githubSyncSession.userId || 'Santi'} · GitHub`
+        : 'Iniciar sesión (GitHub)';
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
@@ -1120,25 +1072,21 @@ export function App() {
           <button
             type="button"
             onClick={() => {
-              if (user) {
-                void syncRef.current?.syncOnce();
-              } else {
-                setSettingsInitialTab('sync');
-                setSettingsOpen(true);
-              }
+              setSettingsInitialTab('account');
+              setSettingsOpen(true);
             }}
             title={
               !isOnline
                 ? 'Sin conexión (modo offline local activo)'
-                : user
-                  ? `Sincronizar (${syncStatus.pendingCount} pendientes)`
-                  : 'Espacio personal local — Configurar sincronización opcional (GitHub)'
+                : githubSyncSession.syncState === 'connected'
+                  ? `Conectado a ${githubSyncSession.repoSlug} (sincronización automática activa)`
+                  : 'Iniciar sesión y conectar tu repositorio privado de GitHub'
             }
             className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
           >
             {!isOnline ? (
               <CloudOff className="h-3.5 w-3.5 text-amber-500" />
-            ) : syncStatus.state === 'syncing' ? (
+            ) : githubSyncSession.syncState === 'syncing' ? (
               <RefreshCw className="h-3.5 w-3.5 animate-spin text-emerald-600" />
             ) : (
               <Cloud className="h-3.5 w-3.5 text-emerald-600" />
@@ -1792,20 +1740,6 @@ export function App() {
         />
       )}
 
-      {authModalOpen && (
-        <AuthModal
-          authClient={authClient}
-          user={user}
-          currentSessionId={currentSessionId}
-          deviceMode={deviceMode}
-          apiBaseUrl={apiBaseUrl}
-          onChangeApiBaseUrl={handleChangeApiBaseUrl}
-          onChangeDeviceMode={(mode) => setDeviceMode(mode)}
-          onAuthChanged={handleAuthChanged}
-          onClose={() => setAuthModalOpen(false)}
-        />
-      )}
-
       {settingsOpen && (
         <Suspense fallback={null}>
           <LazySettingsModal
@@ -1837,9 +1771,13 @@ export function App() {
             onToggleGroupedView={() => setGroupedView((g) => !g)}
             onChangeApiBaseUrl={handleChangeApiBaseUrl}
             onSyncNow={() => {
-              if (user && isOnline) void syncRef.current?.syncOnce();
+              setSettingsInitialTab('account');
+              setSettingsOpen(true);
             }}
-            onOpenAuth={() => setAuthModalOpen(true)}
+            onOpenAuth={() => {
+              setSettingsInitialTab('account');
+              setSettingsOpen(true);
+            }}
             onOpenBackup={() => setBackupModalOpen(true)}
             onExportBackup={handleExportBackup}
             onRestoreBackup={handleRestoreBackup}

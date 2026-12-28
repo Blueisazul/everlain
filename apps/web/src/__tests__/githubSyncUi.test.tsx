@@ -2,8 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { GitHubSyncPanel } from '../components/GitHubSyncPanel';
 
-describe('Mission 04 Bloque 7 — GitHubSyncPanel UI & Zero-LocalStorage Secret Policy', () => {
-  it('starts disabled, activates cleanly, never stores tokens in localStorage, and clears memory on disconnect', () => {
+describe('GitHub-Only Auth & Zero-LocalStorage Plaintext Secret Policy', () => {
+  it('shows unified GitHub setup immediately, never stores plaintext tokens in localStorage, and offers dedicated portable code + recovery flows', () => {
     localStorage.clear();
     render(
       <GitHubSyncPanel
@@ -16,9 +16,7 @@ describe('Mission 04 Bloque 7 — GitHubSyncPanel UI & Zero-LocalStorage Secret 
       />
     );
 
-    expect(screen.getByText('Desactivada')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Activar' }));
-    expect(screen.getByText('No conectada')).toBeTruthy();
+    expect(screen.getByText('Sin iniciar sesión')).toBeTruthy();
 
     const tokenInput = screen.getByPlaceholderText(/github_pat_/i) as HTMLInputElement;
     const passInput = screen.getByPlaceholderText(/Mínimo 8 caracteres/i) as HTMLInputElement;
@@ -29,10 +27,15 @@ describe('Mission 04 Bloque 7 — GitHubSyncPanel UI & Zero-LocalStorage Secret 
     // Security invariant: ZERO plaintext tokens or passphrases persisted in localStorage
     expect(localStorage.length).toBe(0);
 
-    // Deactivating wipes in-memory inputs immediately
-    fireEvent.click(screen.getByRole('button', { name: 'Desactivar' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Activar' }));
-    expect((screen.getByPlaceholderText(/github_pat_/i) as HTMLInputElement).value).toBe('');
-    expect((screen.getByPlaceholderText(/Mínimo 8 caracteres/i) as HTMLInputElement).value).toBe('');
+    // Switching to portable code tab provides dedicated code + user + password inputs
+    fireEvent.click(screen.getByRole('button', { name: /Usar código portátil/i }));
+    expect(screen.getByPlaceholderText(/everlain-vault-v1:/i)).toBeTruthy();
+    expect(screen.getByPlaceholderText(/La misma contraseña de tu otro navegador/i)).toBeTruthy();
+
+    // Switching back and opening password recovery flow works cleanly
+    fireEvent.click(screen.getByRole('button', { name: /Conectar repositorio privado/i }));
+    fireEvent.click(screen.getByRole('button', { name: /¿Olvidaste tu contraseña\?/i }));
+    expect(screen.getByText(/Recuperar acceso desde tu repositorio privado/i)).toBeTruthy();
+    expect(screen.getByPlaceholderText(/EVRL-XXXX-XXXX-XXXX-XXXX/i)).toBeTruthy();
   });
 });

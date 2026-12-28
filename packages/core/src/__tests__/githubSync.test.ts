@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  generateRecoveryCode,
+  GITHUB_ACCOUNT_RECOVERY_PATH,
   GitHubEncryptedSyncClient,
   InMemoryGitHubApiAdapter,
   type Category,
@@ -134,5 +136,49 @@ describe('Mission 04 Bloque 6 — Isolated Encrypted GitHub Sync Prototype', () 
     expect(push.status).toBe('pushed');
     expect(push.revision).toBe(1);
     expect(push.headCommitSha).not.toBe(readmeCommit.commitSha);
+  });
+
+  it('stores encrypted password recovery in the private repo without plaintext password and resets password preserving all notes', async () => {
+    const adapter = new InMemoryGitHubApiAdapter();
+    const client = new GitHubEncryptedSyncClient(adapter, REPO, 'owner-browser', TEST_ITERATIONS);
+    const oldPassword = 'OldPersonalPassword#2026';
+    const newPassword = 'NewPersonalPassword#2027';
+    const recoveryCode = generateRecoveryCode();
+    expect(recoveryCode).toMatch(/^EVRL-[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+
+    // 1. Upload initial encrypted snapshot
+    await client.pushEncryptedSnapshot({
+      dataset: makeSyntheticDataset(),
+      passphrase: oldPassword,
+      expectedHeadSha: null,
+    });
+
+    // 2. Save protected recovery file in private repo
+    await client.saveAccountRecovery({
+      userId: 'Santi',
+      passphrase: oldPassword,
+      recoverySecret: recoveryCode,
+      passwordHint: 'Nombre de mascota + año',
+    });
+
+    // Verify ZERO plaintext password or recovery code stored in repo
+    const rawRecovery = adapter.getAllStoredFiles(REPO).get(GITHUB_ACCOUNT_RECOVERY_PATH) ?? '';
+    expect(rawRecovery).toContain('Nombre de mascota + año');
+    expect(rawRecovery).not.toContain(oldPassword);
+    expect(rawRecovery).not.toContain(recoveryCode);
+
+    // 3. Recover and reset password using the recovery code
+    const reset = await client.recoverAndResetPassword({
+      recoverySecret: recoveryCode,
+      newPassphrase: newPassword,
+      newPasswordHint: 'Nueva pista segura',
+    });
+    expect(reset.userId).toBe('Santi');
+    expect(reset.backup?.notes).toHaveLength(5);
+
+    // 4. Download snapshot with NEW password succeeds; old password fails
+    const downloadedNew = await client.downloadSnapshot(newPassword);
+    expect(downloadedNew?.backup.notes).toHaveLength(5);
+    await expect(client.downloadSnapshot(oldPassword)).rejects.toThrow();
   });
 });
