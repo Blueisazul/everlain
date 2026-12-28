@@ -1,8 +1,12 @@
 import React, { useMemo, useState } from 'react';
-import { AlertTriangle, Upload, X } from 'lucide-react';
+import { AlertTriangle, Database, Upload, X } from 'lucide-react';
 import {
+  parseBackupBundle,
   parseImportInput,
+  previewBackupRestore,
+  type BackupRestoreMode,
   type Category,
+  type EverlainBackup,
   type ImportFormat,
   type Note,
   type Subcategory,
@@ -18,6 +22,10 @@ interface ImporterModalProps {
     subcategoryId: string,
     items: Array<{ content: string; comment: string }>
   ) => Promise<void>;
+  onRestoreBackup?: (
+    backup: EverlainBackup,
+    options: { mode: BackupRestoreMode; confirmReplace: boolean }
+  ) => Promise<void>;
   onClose: () => void;
 }
 
@@ -28,6 +36,7 @@ export const ImporterModal: React.FC<ImporterModalProps> = ({
   initialCategoryId,
   initialSubcategoryId,
   onImport,
+  onRestoreBackup,
   onClose,
 }) => {
   const defaultCatId = initialCategoryId ?? categories[0]?.id ?? '';
@@ -44,7 +53,34 @@ export const ImporterModal: React.FC<ImporterModalProps> = ({
   const [skipEmpty, setSkipEmpty] = useState(true);
   const [detectDuplicates, setDetectDuplicates] = useState(true);
   const [rawText, setRawText] = useState('');
+  const [backupMode, setBackupMode] = useState<BackupRestoreMode>('merge');
+  const [confirmReplace, setConfirmReplace] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
+
+  // Detect automatically when pasted/uploaded JSON is a structural Everlain backup (v1/v2)
+  const detectedBackup = useMemo(() => {
+    const cleaned = rawText.replace(/^\uFEFF/, '').trim();
+    if (!cleaned.startsWith('{')) return null;
+    try {
+      const obj = JSON.parse(cleaned) as { format?: unknown };
+      if (obj && obj.format === 'everlain-backup') {
+        return parseBackupBundle(cleaned);
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }, [rawText]);
+
+  const backupPreview = useMemo(() => {
+    if (!detectedBackup?.backup) return null;
+    return previewBackupRestore(
+      detectedBackup.backup,
+      { categories, subcategories, notes: existingNotes },
+      backupMode
+    );
+  }, [detectedBackup, categories, subcategories, existingNotes, backupMode]);
 
   const availableSubs = useMemo(
     () => subcategories.filter((s) => s.categoryId === categoryId),
@@ -81,6 +117,21 @@ export const ImporterModal: React.FC<ImporterModalProps> = ({
   };
 
   const handleImport = async () => {
+    setImportError(null);
+    if (detectedBackup?.backup && onRestoreBackup) {
+      if (!backupPreview?.canProceed) return;
+      setImporting(true);
+      try {
+        await onRestoreBackup(detectedBackup.backup, { mode: backupMode, confirmReplace });
+        onClose();
+      } catch (err) {
+        setImportError(err instanceof Error ? err.message : 'Error al restaurar respaldo JSON.');
+      } finally {
+        setImporting(false);
+      }
+      return;
+    }
+
     if (!subcategoryId || preview.items.length === 0) return;
     setImporting(true);
     try {
@@ -89,6 +140,8 @@ export const ImporterModal: React.FC<ImporterModalProps> = ({
         preview.items.map((i) => ({ content: i.content, comment: i.comment }))
       );
       onClose();
+    } catch (err) {
+      setImportError(err instanceof Error ? err.message : 'Error al importar notas.');
     } finally {
       setImporting(false);
     }
@@ -236,7 +289,78 @@ export const ImporterModal: React.FC<ImporterModalProps> = ({
             />
           </label>
 
-          {preview.errors.length > 0 && (
+          {detectedBackup && onRestoreBackup && (
+            <div className="space-y-2.5 rounded-md border border-emerald-200 bg-emerald-50/70 p-3 text-xs dark:border-emerald-900 dark:bg-emerald-950/40">
+              <div className="flex items-center gap-1.5 font-semibold text-emerald-900 dark:text-emerald-200">
+                <Database className="h-3.5 w-3.5" />
+                Respaldo estructural Everlain detectado (v{detectedBackup.sourceVersion ?? '?'} → v2)
+              </div>
+              {detectedBackup.errors.length > 0 ? (
+                <div role="alert" className="rounded bg-rose-50 px-2.5 py-1.5 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">
+                  {detectedBackup.errors.join(' ')}
+                </div>
+              ) : backupPreview ? (
+                <>
+                  <p className="text-[11px] text-emerald-900/90 dark:text-emerald-200/90">
+                    Se conservarán las categorías, subcategorías, notas, comentarios, espacios y relaciones originales:
+                  </p>
+                  <div className="grid grid-cols-3 gap-2 text-[11px] font-medium">
+                    <div>Categorías: +{backupPreview.categoriesToAdd} ({backupPreview.categoriesExisting} existentes)</div>
+                    <div>Subcategorías: +{backupPreview.subcategoriesToAdd} ({backupPreview.subcategoriesExisting} existentes)</div>
+                    <div>Notas: +{backupPreview.notesToAdd} ({backupPreview.notesExisting} existentes)</div>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {(
+                      [
+                        { id: 'merge', label: 'Combinar (recomendado)' },
+                        { id: 'restore_empty', label: 'Instalación vacía' },
+                        { id: 'controlled_replace', label: 'Reemplazo controlado' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          setBackupMode(opt.id);
+                          setConfirmReplace(false);
+                        }}
+                        className={`rounded border px-2 py-1 text-[11px] font-medium ${
+                          backupMode === opt.id
+                            ? 'border-emerald-600 bg-emerald-600 text-white'
+                            : 'border-slate-300 bg-white text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                  {backupPreview.blockingReason && (
+                    <p role="alert" className="text-rose-600 dark:text-rose-400">
+                      {backupPreview.blockingReason}
+                    </p>
+                  )}
+                  {backupMode === 'controlled_replace' && (
+                    <label className="flex items-center gap-2 font-medium text-rose-700 dark:text-rose-300">
+                      <input
+                        type="checkbox"
+                        checked={confirmReplace}
+                        onChange={(e) => setConfirmReplace(e.target.checked)}
+                      />
+                      Confirmo reemplazar los datos locales actuales por este respaldo.
+                    </label>
+                  )}
+                </>
+              ) : null}
+            </div>
+          )}
+
+          {importError && (
+            <div role="alert" className="rounded bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">
+              {importError}
+            </div>
+          )}
+
+          {!detectedBackup && preview.errors.length > 0 && (
             <div role="alert" className="rounded bg-rose-50 px-3 py-2 text-xs text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">
               {preview.errors.join(' ')}
             </div>
@@ -302,11 +426,22 @@ export const ImporterModal: React.FC<ImporterModalProps> = ({
           </button>
           <button
             type="button"
-            disabled={importing || !subcategoryId || preview.items.length === 0 || preview.errors.length > 0}
+            disabled={
+              importing ||
+              (detectedBackup && onRestoreBackup
+                ? !detectedBackup.backup ||
+                  !backupPreview?.canProceed ||
+                  (backupMode === 'controlled_replace' && !confirmReplace)
+                : !subcategoryId || preview.items.length === 0 || preview.errors.length > 0)
+            }
             onClick={() => void handleImport()}
             className="rounded-md bg-emerald-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-40"
           >
-            {importing ? 'Importando...' : `Importar ${preview.items.length} notas`}
+            {importing
+              ? 'Importando...'
+              : detectedBackup?.backup && onRestoreBackup
+                ? `Restaurar respaldo (${detectedBackup.backup.categories.length} cat · ${detectedBackup.backup.notes.length} notas)`
+                : `Importar ${preview.items.length} notas`}
           </button>
         </div>
       </div>
