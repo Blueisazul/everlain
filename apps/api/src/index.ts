@@ -3,8 +3,7 @@ import { dirname, extname, join, resolve } from 'node:path';
 import { serve } from '@hono/node-server';
 import { createEverlainApp } from './app.js';
 import { GitHubAppBroker } from './github/githubAppBroker.js';
-import { CouchDbSyncStore } from './sync/couchStore.js';
-import { SqliteSyncStore } from './sync/sqliteStore.js';
+import { createStorageProvider, type StorageBackendKind } from './storage/storageProvider.js';
 
 const port = Number(process.env.PORT ?? 3001);
 const hostname = process.env.HOST ?? '127.0.0.1';
@@ -14,25 +13,22 @@ mkdirSync(dataDir, { recursive: true });
 const authDbPath = resolve(process.env.EVERLAIN_AUTH_DB_PATH ?? resolve(dataDir, 'everlain-auth.db'));
 mkdirSync(dirname(authDbPath), { recursive: true });
 
-const syncBackend = process.env.EVERLAIN_SYNC_BACKEND ?? 'sqlite';
-let syncStore;
-if (syncBackend === 'couchdb') {
-  const username = process.env.COUCHDB_USER;
-  const password = process.env.COUCHDB_PASSWORD;
-  if (!username || !password) {
-    throw new Error(
-      'EVERLAIN_SYNC_BACKEND=couchdb requiere definir COUCHDB_USER y COUCHDB_PASSWORD.'
-    );
-  }
-  syncStore = new CouchDbSyncStore({
-    url: process.env.COUCHDB_URL ?? 'http://127.0.0.1:5984',
-    username,
-    password,
-    database: process.env.COUCHDB_DATABASE ?? 'everlain_sync',
-  });
-} else {
-  syncStore = new SqliteSyncStore(resolve(dataDir, 'everlain-sync.db'));
-}
+const syncBackend: StorageBackendKind =
+  process.env.EVERLAIN_SYNC_BACKEND === 'couchdb' ? 'couchdb' : 'sqlite';
+
+const storageProvider = createStorageProvider({
+  backend: syncBackend,
+  dataDir,
+  couchdb:
+    syncBackend === 'couchdb'
+      ? {
+          url: process.env.COUCHDB_URL ?? 'http://127.0.0.1:5984',
+          username: process.env.COUCHDB_USER ?? '',
+          password: process.env.COUCHDB_PASSWORD ?? '',
+          database: process.env.COUCHDB_DATABASE ?? 'everlain_sync',
+        }
+      : undefined,
+});
 
 const trustedOrigins = process.env.TRUSTED_ORIGINS
   ? process.env.TRUSTED_ORIGINS.split(',').map((s) => s.trim())
@@ -42,9 +38,9 @@ const githubBroker = new GitHubAppBroker({
   dbPath: resolve(dataDir, 'everlain-github-broker.db'),
 });
 
-const { app } = createEverlainApp({
+const { app, auth } = createEverlainApp({
   authOptions: { dbPath: authDbPath },
-  syncStore,
+  syncStore: storageProvider.syncStore,
   githubBroker,
   trustedOrigins,
 });
@@ -86,8 +82,21 @@ if (existsSync(join(webDistDir, 'index.html'))) {
   });
 }
 
-serve({ fetch: app.fetch, port, hostname }, (info) => {
+const server = serve({ fetch: app.fetch, port, hostname }, (info) => {
   console.log(
-    `[everlain-api] Escuchando en http://${hostname}:${info.port} (sync=${syncBackend}, web=${existsSync(join(webDistDir, 'index.html')) ? 'same-origin' : 'api-only'})`
+    `[everlain-api] Escuchando en http://${hostname}:${info.port} (storage=${storageProvider.kind}, web=${existsSync(join(webDistDir, 'index.html')) ? 'same-origin' : 'api-only'})`
   );
 });
+
+const shutdown = (signal: string) => {
+  console.log(`[everlain-api] Recibida señal ${signal}, cerrando servidor y bases SQLite...`);
+  server.close(() => {
+    auth.close();
+    storageProvider.close();
+    githubBroker.close();
+    process.exit(0);
+  });
+};
+
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));

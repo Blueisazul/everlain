@@ -94,3 +94,13 @@
 - **Transparencia criptográfica (autenticación ≠ cifrado):**
   - **Sincronización API estándar (SQLite/CouchDB):** los datos viajan cifrados por HTTPS/TLS y se aíslan por usuario, pero el servidor propio puede leer las notas almacenadas (**no se declara E2EE**).
   - **Sincronización cifrada GitHub (cliente):** cifrado `AES-256-GCM` + `PBKDF2-HMAC-SHA256` (600,000 iteraciones) en el navegador antes de subir; ni GitHub ni el broker pueden descifrar el contenido sin la clave del usuario (**E2EE real** mientras la clave permanezca exclusivamente en el cliente).
+
+## ADR-011 — Servidor Independiente 24/7 y `StorageProvider` Desacoplado (EV-002)
+
+- **Estado:** Aprobado e implementado (`feat/ev002-independent-server`).
+- **Contexto:** Everlain debe estar disponible desde cualquier dispositivo con Internet utilizando únicamente `ID + contraseña`, incluso cuando el computador principal del propietario esté apagado, manteniendo coste objetivo USD 0 y cero dependencias SaaS obligatorias.
+- **Decisión:**
+  1. Desacoplar el almacenamiento del backend mediante `StorageProvider` (`apps/api/src/storage/storageProvider.ts`), con `sqlite` como proveedor predeterminado sin servicios externos y `couchdb` como adaptador opcional.
+  2. Empaquetar el servidor independiente same-origin en `Dockerfile` + `deploy/independent-server/docker-compose.independent.yml` junto a Caddy 2 (HTTPS automático Apache-2.0) y cierre ordenado `SIGTERM`/`SIGINT`.
+  3. Mantener el cliente 100 % offline-first (Windows Desktop, Web, PWA) y GitHub estrictamente opcional.
+  4. No declarar completado el acceso global hasta validar mediante prueba real desde otro computador conectado a Internet.

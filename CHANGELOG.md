@@ -5,6 +5,10 @@ Todos los cambios relevantes del proyecto se documentan en este archivo siguiend
 ## [Unreleased — Preparación RC1] - 2026-12-26
 
 ### Added
+- **EV-002 (Servidor Independiente y Acceso Global por Internet — `feat/ev002-independent-server`):**
+  - **`StorageProvider` desacoplado (`apps/api/src/storage/storageProvider.ts`, ADR-011):** abstracción de almacenamiento backend (`sqlite` por defecto / `couchdb` opcional) y apagado seguro ante `SIGTERM`/`SIGINT` en `apps/api/src/index.ts`.
+  - **Prueba E2E real de dos dispositivos y reinicio (`apps/api/src/__tests__/twoDeviceServerE2E.test.ts`):** valida login `ID + Contraseña` en Dispositivo A y Dispositivo B sobre servidor HTTP + SQLite real en disco, recuperación completa tras reinicio del servidor y aislamiento entre usuarios.
+  - **Kit de despliegue independiente 100 % OSS (`Dockerfile`, `deploy/independent-server/`):** contenedor multi-stage con `HEALTHCHECK`, `docker-compose.independent.yml` (Everlain + Caddy 2 HTTPS), `backup-everlain.sh`, `update-everlain.sh` y análisis completo de infraestructura/CGNAT/costes en `EV-002-INDEPENDENT-SERVER.md`.
 - **Mission 13 (Arquitectura Definitiva: Same-Origin Self-Host + GitHub App Broker — `feat/mission13-broker-and-selfhost`):**
   - **Autenticación sencilla `ID + Contraseña` same-origin (`SelfHostAuthCard`, `/api/auth/change-password`, `ALLOW_SELF_REGISTRATION`):** autodetección de servidor propio vía `GET /api/health` (sin errores 405 en GitHub Pages), rotación segura de contraseña con revocación de sesiones previas y control de registro público.
   - **GitHub App Broker en servidor (`apps/api/src/github/githubAppBroker.ts`):** firma RS256 JWT nativa (`node:crypto`, cero dependencias nuevas), emisión de tokens temporales con permiso mínimo `contents: write` restringidos a un solo repositorio, renovación automática, revocación y aislamiento estricto por usuario en SQLite (`/api/github/status`, `/api/github/installations/link`, `/api/github/installations/unlink`).
