@@ -1,5 +1,5 @@
-import { mkdirSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { dirname, extname, join, resolve } from 'node:path';
 import { serve } from '@hono/node-server';
 import { createEverlainApp } from './app.js';
 import { CouchDbSyncStore } from './sync/couchStore.js';
@@ -43,8 +43,45 @@ const { app } = createEverlainApp({
   trustedOrigins,
 });
 
+// Optional same-origin static web hosting (100% OSS, zero extra dependencies)
+// Allows pure ID + Password login from ANY browser without CORS, tokens, or portable codes.
+const webDistDir = resolve(process.env.EVERLAIN_WEB_DIST ?? resolve(process.cwd(), '../web/dist'));
+const MIME_TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
+  '.png': 'image/png',
+  '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon',
+};
+
+if (existsSync(join(webDistDir, 'index.html'))) {
+  app.get('*', (c) => {
+    if (c.req.path.startsWith('/api/')) {
+      return c.json({ error: 'Ruta de API no encontrada.' }, 404);
+    }
+    const cleanRel = c.req.path.replace(/^\/+/, '');
+    const candidate = resolve(webDistDir, cleanRel || 'index.html');
+    const safeFile =
+      candidate.startsWith(webDistDir) && existsSync(candidate) && statSync(candidate).isFile()
+        ? candidate
+        : join(webDistDir, 'index.html');
+    const content = readFileSync(safeFile);
+    const mime = MIME_TYPES[extname(safeFile).toLowerCase()] ?? 'application/octet-stream';
+    return new Response(content, {
+      status: 200,
+      headers: {
+        'Content-Type': mime,
+        ...(safeFile.endsWith('index.html') ? { 'Cache-Control': 'no-cache' } : {}),
+      },
+    });
+  });
+}
+
 serve({ fetch: app.fetch, port, hostname }, (info) => {
   console.log(
-    `[everlain-api] Escuchando en http://${hostname}:${info.port} (sync=${syncBackend})`
+    `[everlain-api] Escuchando en http://${hostname}:${info.port} (sync=${syncBackend}, web=${existsSync(join(webDistDir, 'index.html')) ? 'same-origin' : 'api-only'})`
   );
 });

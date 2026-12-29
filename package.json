@@ -11,6 +11,7 @@
   "scripts": {
     "dev:web": "npm run dev --workspace=@everlain/web",
     "dev:api": "npm run dev --workspace=@everlain/api",
+    "start:selfhost": "npm run build && npm run start --workspace=@everlain/api",
     "build": "npm run build --workspace=@everlain/core && npm run build --workspace=@everlain/web && npm run build --workspace=@everlain/api",
     "test": "npm run test --workspace=@everlain/core && npm run test --workspace=@everlain/web && npm run test --workspace=@everlain/api",
     "typecheck": "npm run typecheck --workspace=@everlain/core && npm run typecheck --workspace=@everlain/web && npm run typecheck --workspace=@everlain/api"
