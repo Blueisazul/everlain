@@ -30,11 +30,12 @@ import {
   type Subcategory,
   type ViewMode,
 } from '@everlain/core';
-import type { AuthUser } from '../auth/authClient';
+import type { AuthUser, EverlainAuthClient } from '../auth/authClient';
 import type { SyncStatusSnapshot } from '../sync/syncEngine';
 import { EVERLAIN_BUILD_INFO } from '../config/buildInfo';
 import { EverlainLogo } from './EverlainLogo';
 import { GitHubSyncPanel, type GitHubSyncSessionState } from './GitHubSyncPanel';
+import { SelfHostAuthCard } from './SelfHostAuthCard';
 
 export type SettingsTabId =
   | 'account'
@@ -80,6 +81,9 @@ interface SettingsModalProps {
   onChangeGithubSyncSession?: (
     updater: (prev: GitHubSyncSessionState) => GitHubSyncSessionState
   ) => void;
+  selfHostDetected?: boolean;
+  authClient?: EverlainAuthClient;
+  onSelfHostAuthUpdated?: (nextUser: AuthUser | null) => void;
   counts: {
     categories: number;
     subcategories: number;
@@ -125,6 +129,7 @@ const TABS: Array<{ id: SettingsTabId; label: string; icon: React.ComponentType<
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   initialTab = 'account',
+  user,
   deviceMode,
   darkMode,
   viewMode,
@@ -136,11 +141,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   notes = [],
   githubSyncSession,
   onChangeGithubSyncSession,
+  selfHostDetected = false,
+  authClient,
+  onSelfHostAuthUpdated,
   counts,
   onChangeDeviceMode,
   onToggleDarkMode,
   onChangeViewMode,
   onToggleGroupedView,
+  onSyncNow,
   onOpenBackup,
   onExportBackup,
   onRestoreBackup,
@@ -252,6 +261,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     Conecta tu repositorio privado de GitHub para guardar y sincronizar automáticamente todas tus categorías y notas cifradas con AES-256-GCM. Sin servidores propios ni suscripciones.
                   </p>
                 </div>
+
+                {selfHostDetected && authClient && onSelfHostAuthUpdated && (
+                  <SelfHostAuthCard
+                    authClient={authClient}
+                    user={user}
+                    deviceMode={deviceMode}
+                    isOnline={isOnline}
+                    onAuthUpdated={onSelfHostAuthUpdated}
+                    onSyncNow={onSyncNow}
+                  />
+                )}
 
                 {onRestoreBackup && (
                   <GitHubSyncPanel

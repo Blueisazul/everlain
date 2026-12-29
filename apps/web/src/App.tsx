@@ -53,6 +53,7 @@ import { EverlainSyncEngine, HttpSyncTransport, type SyncStatusSnapshot } from '
 import { EverlainAuthClient, type AuthUser } from './auth/authClient';
 import {
   getStoredApiBaseUrl,
+  isStaticGitHubPagesHost,
   resolveApiBaseUrl,
   setStoredApiBaseUrl,
 } from './config/apiBaseUrl';
@@ -228,6 +229,7 @@ export function App() {
   );
 
   const [user, setUser] = useState<AuthUser | null>(null);
+  const [selfHostDetected, setSelfHostDetected] = useState(false);
   const [isOnline, setIsOnline] = useState(
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
@@ -252,6 +254,33 @@ export function App() {
   );
   const authClient = useMemo(() => new EverlainAuthClient(apiBaseUrl), [apiBaseUrl]);
   const globalSearchRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (isStaticGitHubPagesHost()) return;
+    let active = true;
+    const probe = async () => {
+      try {
+        const res = await fetch(`${apiBaseUrl}/api/health`, { cache: 'no-store' });
+        if (!res.ok) return;
+        const json = (await res.json()) as { status?: string; service?: string };
+        if (active && json.status === 'ok' && json.service === 'everlain-api') {
+          setSelfHostDetected(true);
+          const sessionInfo = await authClient.getSession();
+          if (active && sessionInfo.authenticated && sessionInfo.user) {
+            setUser(sessionInfo.user);
+            repoRef.current?.setOwnerId(sessionInfo.user.id);
+            void syncRef.current?.syncOnce();
+          }
+        }
+      } catch {
+        // Offline or no local API server running -> stay 100% local-first silently
+      }
+    };
+    void probe();
+    return () => {
+      active = false;
+    };
+  }, [apiBaseUrl, authClient]);
 
   useEffect(() => {
     githubSessionRef.current = githubSyncSession;
@@ -1820,6 +1849,15 @@ export function App() {
             notes={notes}
             githubSyncSession={githubSyncSession}
             onChangeGithubSyncSession={handleUpdateGithubSyncSession}
+            selfHostDetected={selfHostDetected}
+            authClient={authClient}
+            onSelfHostAuthUpdated={(nextUser) => {
+              setUser(nextUser);
+              if (nextUser && repoRef.current) {
+                repoRef.current.setOwnerId(nextUser.id);
+                void syncRef.current?.syncOnce();
+              }
+            }}
             counts={{
               categories: categories.length,
               subcategories: subcategories.length,
@@ -1833,8 +1871,12 @@ export function App() {
             onToggleGroupedView={() => setGroupedView((g) => !g)}
             onChangeApiBaseUrl={handleChangeApiBaseUrl}
             onSyncNow={() => {
-              setSettingsInitialTab('account');
-              setSettingsOpen(true);
+              if (user && isOnline) {
+                void syncRef.current?.syncOnce();
+              } else {
+                setSettingsInitialTab('account');
+                setSettingsOpen(true);
+              }
             }}
             onOpenAuth={() => {
               setSettingsInitialTab('account');

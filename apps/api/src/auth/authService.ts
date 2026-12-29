@@ -378,6 +378,41 @@ export class EverlainAuthService {
     this.db.prepare('UPDATE sessions SET revoked = 1 WHERE user_id = ?').run(userId);
   }
 
+  /**
+   * Verifies the user's current password in constant time, hashes the new password
+   * with scrypt + fresh salt, clears `must_change_password`, and revokes all other sessions.
+   */
+  changePassword(input: {
+    userId: string;
+    currentPassword: string;
+    newPassword: string;
+    keepSessionId?: string;
+  }): void {
+    if (!input.newPassword || input.newPassword.length < 8) {
+      throw new Error('La nueva contraseña debe tener al menos 8 caracteres.');
+    }
+    if (input.newPassword.length > MAX_PASSWORD_LENGTH) {
+      throw new Error('La nueva contraseña excede la longitud máxima permitida.');
+    }
+    const row = this.db
+      .prepare('SELECT id, password_hash FROM users WHERE id = ?')
+      .get(input.userId) as { id: string; password_hash: string } | undefined;
+    if (!row || !verifyPassword(input.currentPassword, row.password_hash)) {
+      throw new Error('La contraseña actual es incorrecta.');
+    }
+    const nextHash = hashPassword(input.newPassword);
+    this.db
+      .prepare('UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?')
+      .run(nextHash, input.userId);
+    if (input.keepSessionId) {
+      this.db
+        .prepare('UPDATE sessions SET revoked = 1 WHERE user_id = ? AND id != ?')
+        .run(input.userId, input.keepSessionId);
+    } else {
+      this.revokeAllSessions(input.userId);
+    }
+  }
+
   listUserSessions(userId: string): SessionRecord[] {
     const rows = this.db
       .prepare(
