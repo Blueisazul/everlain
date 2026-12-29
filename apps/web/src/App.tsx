@@ -244,6 +244,8 @@ export function App() {
   const syncRef = useRef<EverlainSyncEngine | null>(null);
   const githubSessionRef = useRef<GitHubSyncSessionState>(githubSyncSession);
   const githubAutoSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const githubAutoSyncInFlightRef = useRef(false);
+  const githubAutoSyncDirtyRef = useRef(false);
   const apiBaseUrl = useMemo(
     () => resolveApiBaseUrl(undefined, undefined, customApiUrl),
     [customApiUrl]
@@ -255,84 +257,118 @@ export function App() {
     githubSessionRef.current = githubSyncSession;
   }, [githubSyncSession]);
 
+  const runSerializedGithubPush = useCallback(async () => {
+    const current = githubSessionRef.current;
+    const repo = repoRef.current;
+    if (
+      !repo ||
+      !current.enabled ||
+      !current.token ||
+      !current.passphrase ||
+      (current.syncState !== 'connected' && current.syncState !== 'syncing')
+    ) {
+      return;
+    }
+    if (githubAutoSyncInFlightRef.current) {
+      githubAutoSyncDirtyRef.current = true;
+      return;
+    }
+
+    const parts = current.repoSlug.trim().split('/').filter(Boolean);
+    if (parts.length !== 2) return;
+
+    githubAutoSyncInFlightRef.current = true;
+    githubAutoSyncDirtyRef.current = false;
+    handleUpdateGithubSyncSession((p) => ({ ...p, syncState: 'syncing' }));
+
+    try {
+      const fullExport = await repo.exportAllForSync();
+      const client = new GitHubEncryptedSyncClient(
+        new FetchGitHubApiAdapter(current.token.trim()),
+        { owner: parts[0], repo: parts[1], branch: current.branch.trim() || 'main' },
+        `everlain-${current.userId || 'personal'}`
+      );
+      let res = await client.pushEncryptedSnapshot({
+        dataset: fullExport,
+        passphrase: current.passphrase,
+        expectedHeadSha: githubSessionRef.current.headSha,
+      });
+
+      // If remote advanced with ZERO conflicting note edits, auto-merge and retry once cleanly!
+      if (res.status === 'conflict' && res.remoteBackup && (res.conflicts?.length ?? 0) === 0) {
+        await repo.restoreBackup(res.remoteBackup, {
+          mode: 'merge',
+          confirmReplace: false,
+          preferNewerByTimestamp: true,
+        });
+        await refreshData();
+        const mergedExport = await repo.exportAllForSync();
+        res = await client.pushEncryptedSnapshot({
+          dataset: mergedExport,
+          passphrase: current.passphrase,
+          expectedHeadSha: res.headCommitSha,
+        });
+      }
+
+      if (res.status === 'conflict') {
+        handleUpdateGithubSyncSession((p) => ({
+          ...p,
+          syncState: 'conflict',
+          lastResult: `Conflicto detectado con revisión #${res.revision}. Abre Cuenta y GitHub para fusionar.`,
+        }));
+        return;
+      }
+      handleUpdateGithubSyncSession((p) => ({
+        ...p,
+        headSha: res.headCommitSha,
+        syncState: 'connected',
+        lastResult: `Auto-sincronizado con GitHub (revisión #${res.revision}).`,
+      }));
+      setSavedIndicator('Sincronizado con GitHub');
+    } catch (err) {
+      // NEVER close the session on transient network/API errors!
+      handleUpdateGithubSyncSession((p) => ({
+        ...p,
+        syncState: 'connected',
+        lastResult: `Guardado localmente (reintento GitHub pendiente: ${err instanceof Error ? err.message : 'red'}).`,
+      }));
+    } finally {
+      githubAutoSyncInFlightRef.current = false;
+      // Drain any edits made while this push was in flight!
+      if (
+        githubAutoSyncDirtyRef.current &&
+        githubSessionRef.current.syncState === 'connected' &&
+        githubSessionRef.current.token
+      ) {
+        void runSerializedGithubPush();
+      }
+    }
+  }, [handleUpdateGithubSyncSession]);
+
   const scheduleGithubAutoSync = useCallback(() => {
     const sess = githubSessionRef.current;
     if (
       !sess.enabled ||
       !sess.autoSync ||
-      sess.syncState !== 'connected' ||
+      (sess.syncState !== 'connected' && sess.syncState !== 'syncing') ||
       !sess.token ||
       !sess.passphrase ||
       (typeof navigator !== 'undefined' && navigator.onLine === false)
     ) {
       return;
     }
+    githubAutoSyncDirtyRef.current = true;
+    if (githubAutoSyncInFlightRef.current) {
+      return;
+    }
     if (githubAutoSyncTimerRef.current) {
       clearTimeout(githubAutoSyncTimerRef.current);
     }
-    githubAutoSyncTimerRef.current = setTimeout(async () => {
-      const current = githubSessionRef.current;
-      const repo = repoRef.current;
-      if (!repo || !current.token || !current.passphrase || current.syncState !== 'connected') {
-        return;
-      }
-      const parts = current.repoSlug.trim().split('/').filter(Boolean);
-      if (parts.length !== 2) return;
-
-      handleUpdateGithubSyncSession((p) => ({ ...p, syncState: 'syncing' }));
-      try {
-        const fullExport = await repo.exportAllForSync();
-        const client = new GitHubEncryptedSyncClient(
-          new FetchGitHubApiAdapter(current.token.trim()),
-          { owner: parts[0], repo: parts[1], branch: current.branch.trim() || 'main' },
-          `everlain-${current.userId || 'personal'}`
-        );
-        let res = await client.pushEncryptedSnapshot({
-          dataset: fullExport,
-          passphrase: current.passphrase,
-          expectedHeadSha: current.headSha,
-        });
-
-        // If remote advanced with ZERO conflicting note edits, auto-merge and retry once cleanly!
-        if (res.status === 'conflict' && res.remoteBackup && (res.conflicts?.length ?? 0) === 0) {
-          await repo.restoreBackup(res.remoteBackup, {
-            mode: 'merge',
-            confirmReplace: false,
-            preferNewerByTimestamp: true,
-          });
-          await refreshData();
-          const mergedExport = await repo.exportAllForSync();
-          res = await client.pushEncryptedSnapshot({
-            dataset: mergedExport,
-            passphrase: current.passphrase,
-            expectedHeadSha: res.headCommitSha,
-          });
-        }
-
-        if (res.status === 'conflict') {
-          handleUpdateGithubSyncSession((p) => ({
-            ...p,
-            syncState: 'conflict',
-            lastResult: `Conflicto detectado con revisión #${res.revision}. Abre Cuenta y GitHub para fusionar.`,
-          }));
-          return;
-        }
-        handleUpdateGithubSyncSession((p) => ({
-          ...p,
-          headSha: res.headCommitSha,
-          syncState: 'connected',
-          lastResult: `Auto-sincronizado con GitHub (revisión #${res.revision}).`,
-        }));
-        setSavedIndicator('Sincronizado con GitHub');
-      } catch (err) {
-        handleUpdateGithubSyncSession((p) => ({
-          ...p,
-          syncState: 'connected',
-          lastResult: `Guardado localmente (reintento GitHub pendiente: ${err instanceof Error ? err.message : 'red'}).`,
-        }));
-      }
-    }, 1500);
-  }, []);
+    githubAutoSyncTimerRef.current = setTimeout(() => {
+      githubAutoSyncTimerRef.current = null;
+      void runSerializedGithubPush();
+    }, 900);
+  }, [runSerializedGithubPush]);
 
   const handleChangeApiBaseUrl = useCallback(
     (nextUrl: string) => {

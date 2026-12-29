@@ -484,9 +484,10 @@ export const GitHubSyncPanel: React.FC<GitHubSyncPanelProps> = ({
         lastResult: `Sincronizado con GitHub (rev #${result.revision} · ${categories.length} cat, ${notes.length} notas).`,
       }));
     } catch (err) {
+      // NEVER close the session on transient network/API errors! Only 401/403 ends auth.
       updateSession((p) => ({
         ...p,
-        syncState: err instanceof GitHubAuthError ? 'auth_error' : 'disconnected',
+        syncState: err instanceof GitHubAuthError ? 'auth_error' : 'connected',
       }));
       setErrorMsg(err instanceof Error ? err.message : String(err));
     }

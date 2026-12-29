@@ -131,6 +131,7 @@ export class FetchGitHubApiAdapter implements GitHubApiAdapter {
   private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
     const res = await fetch(`${this.apiBase}${path}`, {
       ...init,
+      cache: 'no-store',
       headers: {
         Accept: 'application/vnd.github+json',
         Authorization: `Bearer ${this.token}`,
@@ -155,6 +156,7 @@ export class FetchGitHubApiAdapter implements GitHubApiAdapter {
     const res = await fetch(
       `${this.apiBase}/repos/${encodeURIComponent(target.owner)}/${encodeURIComponent(target.repo)}/git/ref/heads/${encodeURIComponent(target.branch)}`,
       {
+        cache: 'no-store',
         headers: {
           Accept: 'application/vnd.github+json',
           Authorization: `Bearer ${this.token}`,
@@ -180,6 +182,7 @@ export class FetchGitHubApiAdapter implements GitHubApiAdapter {
     const res = await fetch(
       `${this.apiBase}/repos/${encodeURIComponent(target.owner)}/${encodeURIComponent(target.repo)}/contents/${path}?ref=${encodeURIComponent(ref)}`,
       {
+        cache: 'no-store',
         headers: {
           Accept: 'application/vnd.github.raw+json',
           Authorization: `Bearer ${this.token}`,
