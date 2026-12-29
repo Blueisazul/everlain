@@ -1,0 +1,20 @@
+[Unit]
+Description=Everlain Self-Hosted Personal Notes Server (Same-Origin Web + API)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=everlain
+WorkingDirectory=/opt/everlain
+EnvironmentFile=/opt/everlain/.env
+ExecStart=/usr/bin/npm run start --workspace=@everlain/api
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/opt/everlain/data
+
+[Install]
+WantedBy=multi-user.target

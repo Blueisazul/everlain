@@ -81,3 +81,16 @@
 - **Decisión**: Convertir la experiencia predeterminada en **Personal Edition** (identidad local persistente inmediata en RxDB/Dexie, bloqueo PIN local en la barra superior y sincronización cifrada opcional con GitHub en primer plano dentro de Configuración), desacoplando la API multiusuario (`apps/api` + `AuthModal`) como opción avanzada sin eliminar código reutilizable.
 - **Consecuencias**: Arranque instantáneo 100 % offline, cero errores de red por defecto y preservación total del módulo de servidor para una futura edición multiusuario.
 
+
+## ADR-010 — Autenticación Same-Origin, GitHub App Broker y Transparencia Criptográfica (Mission 13)
+
+- **Estado:** Aprobado e implementado (`feat/mission13-broker-and-selfhost`).
+- **Contexto:** El propietario requiere iniciar sesión desde cualquier dispositivo únicamente con `ID + contraseña` sin copiar PATs ni códigos portátiles en el uso habitual, manteniendo coste USD 0, 100 % OSS, autonomía offline-first y cero dependencias SaaS obligatorias.
+- **Evaluación de Better Auth vs `EverlainAuthService`:**
+  - `EverlainAuthService` ya implementa sobre módulos nativos de Node.js (`node:sqlite` + `node:crypto`, cero dependencias externas): hashing `scrypt` con sal aleatoria de 16 bytes, comparación `timingSafeEqual`, cookies `HttpOnly`/`Secure`/`SameSite`, CSRF, rate limiting por ruta, expiración/inactividad, revocación individual y total, cambio de contraseña con revocación de sesiones previas (`/api/auth/change-password`), registro controlado (`ALLOW_SELF_REGISTRATION=false`) y bootstrap idempotente (`bootstrap:user`).
+  - Introducir Better Auth añadiría dependencias externas y adaptadores ORM sin resolver ningún defecto actual ni aportar soporte nativo para el GitHub App Broker o el modo público efímero de Everlain. **Decisión:** conservar y endurecer `EverlainAuthService`.
+- **GitHub App Broker (`apps/api/src/github/githubAppBroker.ts`):**
+  - El backend firma JWT `RS256` (`node:crypto`) con `exp <= 10 min`, solicita tokens temporales de instalación restringidos a **un único repositorio** y permiso mínimo `contents: write`, los renueva automáticamente antes de expirar, los revoca al desvincular y aísla estrictamente las instalaciones por `user_id` en SQLite. La clave privada y los tokens de GitHub **nunca salen del servidor**.
+- **Transparencia criptográfica (autenticación ≠ cifrado):**
+  - **Sincronización API estándar (SQLite/CouchDB):** los datos viajan cifrados por HTTPS/TLS y se aíslan por usuario, pero el servidor propio puede leer las notas almacenadas (**no se declara E2EE**).
+  - **Sincronización cifrada GitHub (cliente):** cifrado `AES-256-GCM` + `PBKDF2-HMAC-SHA256` (600,000 iteraciones) en el navegador antes de subir; ni GitHub ni el broker pueden descifrar el contenido sin la clave del usuario (**E2EE real** mientras la clave permanezca exclusivamente en el cliente).

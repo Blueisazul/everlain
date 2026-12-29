@@ -10,6 +10,7 @@ import type {
   SyncPushRequest,
 } from '@everlain/core';
 import { EverlainAuthService, type AuthServiceOptions } from './auth/authService.js';
+import { GitHubAppBroker } from './github/githubAppBroker.js';
 import { createCsrfMiddleware } from './middleware/csrf.js';
 import { createRateLimitMiddleware } from './middleware/rateLimit.js';
 import type { SyncStoreAdapter } from './sync/types.js';
@@ -21,6 +22,8 @@ export interface CreateAppOptions {
   authService?: EverlainAuthService;
   authOptions?: AuthServiceOptions;
   syncStore?: SyncStoreAdapter;
+  githubBroker?: GitHubAppBroker;
+  allowSelfRegistration?: boolean;
   trustedOrigins?: string[];
   secureCookies?: boolean;
   cookieSameSite?: 'Lax' | 'None' | 'Strict';
@@ -31,6 +34,12 @@ export function createEverlainApp(options: CreateAppOptions = {}) {
   const app = new Hono();
   const auth = options.authService ?? new EverlainAuthService(options.authOptions);
   const syncStore = options.syncStore ?? new SqliteSyncStore(':memory:');
+  const githubBroker = options.githubBroker ?? new GitHubAppBroker();
+  const allowSelfRegistration =
+    options.allowSelfRegistration ??
+    (process.env.ALLOW_SELF_REGISTRATION !== undefined
+      ? process.env.ALLOW_SELF_REGISTRATION === 'true'
+      : true);
   const secureCookies =
     options.secureCookies ??
     (process.env.SECURE_COOKIES !== undefined
@@ -105,7 +114,13 @@ export function createEverlainApp(options: CreateAppOptions = {}) {
 
   // Healthcheck
   app.get('/api/health', (c) => {
-    return c.json({ status: 'ok', service: 'everlain-api', timestamp: new Date().toISOString() });
+    return c.json({
+      status: 'ok',
+      service: 'everlain-api',
+      allowSelfRegistration,
+      githubBrokerConfigured: githubBroker.isConfigured(),
+      timestamp: new Date().toISOString(),
+    });
   });
 
   const applySessionCookie = (c: Context, token: string, deviceMode: DeviceMode) => {
@@ -129,6 +144,16 @@ export function createEverlainApp(options: CreateAppOptions = {}) {
 
   // Auth routes
   app.post('/api/auth/register', async (c) => {
+    if (!allowSelfRegistration) {
+      return c.json(
+        {
+          error:
+            'El registro público está desactivado en este servidor personal. Crea cuentas mediante el script administrativo bootstrap:user.',
+          code: 'REGISTRATION_DISABLED',
+        },
+        403
+      );
+    }
     let body: {
       email?: string;
       identifier?: string;
@@ -228,6 +253,88 @@ export function createEverlainApp(options: CreateAppOptions = {}) {
     auth.revokeAllSessions(verified.user.id);
     clearSessionCookie(c);
     return c.json({ ok: true });
+  });
+
+  app.post('/api/auth/change-password', async (c) => {
+    const token = getCookie(c, SESSION_COOKIE_NAME);
+    const verified = auth.verifySession(token);
+    if (!verified) return c.json({ error: 'No autenticado.' }, 401);
+    let body: { currentPassword?: string; newPassword?: string };
+    try {
+      body = (await c.req.json()) as typeof body;
+    } catch {
+      return c.json({ error: 'Cuerpo JSON inválido.' }, 400);
+    }
+    try {
+      auth.changePassword({
+        userId: verified.user.id,
+        currentPassword: body.currentPassword ?? '',
+        newPassword: body.newPassword ?? '',
+        keepSessionId: verified.session.id,
+      });
+      return c.json({ ok: true });
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : 'No se pudo cambiar la contraseña.' },
+        400
+      );
+    }
+  });
+
+  // GitHub App Broker routes (server-side only; private key & tokens NEVER leave backend)
+  app.get('/api/github/status', (c) => {
+    const token = getCookie(c, SESSION_COOKIE_NAME);
+    const verified = auth.verifySession(token);
+    if (!verified) return c.json({ error: 'No autenticado.' }, 401);
+    const installation = githubBroker.getUserInstallation(verified.user.id);
+    return c.json({
+      configured: githubBroker.isConfigured(),
+      linked: Boolean(installation),
+      installation: installation
+        ? {
+            installationId: installation.installationId,
+            repoOwner: installation.repoOwner,
+            repoName: installation.repoName,
+            branch: installation.branch,
+            updatedAt: installation.updatedAt,
+          }
+        : null,
+    });
+  });
+
+  app.post('/api/github/installations/link', async (c) => {
+    const token = getCookie(c, SESSION_COOKIE_NAME);
+    const verified = auth.verifySession(token);
+    if (!verified) return c.json({ error: 'No autenticado.' }, 401);
+    let body: { installationId?: number; repoOwner?: string; repoName?: string; branch?: string };
+    try {
+      body = (await c.req.json()) as typeof body;
+    } catch {
+      return c.json({ error: 'Cuerpo JSON inválido.' }, 400);
+    }
+    try {
+      const linked = githubBroker.linkUserInstallation({
+        userId: verified.user.id,
+        installationId: Number(body.installationId),
+        repoOwner: body.repoOwner ?? '',
+        repoName: body.repoName ?? '',
+        branch: body.branch,
+      });
+      return c.json({ linked: true, installation: linked });
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : 'Error al vincular instalación.' },
+        400
+      );
+    }
+  });
+
+  app.post('/api/github/installations/unlink', async (c) => {
+    const token = getCookie(c, SESSION_COOKIE_NAME);
+    const verified = auth.verifySession(token);
+    if (!verified) return c.json({ error: 'No autenticado.' }, 401);
+    const result = await githubBroker.unlinkUserInstallation(verified.user.id);
+    return c.json({ ok: true, ...result });
   });
 
   // Sync Gateway routes (strictly authorized per authenticated user)

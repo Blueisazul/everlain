@@ -1,0 +1,15 @@
+# Everlain HTTPS Reverse Proxy with Caddy (100% OSS · Apache-2.0 · Automatic Let's Encrypt TLS)
+# Replace everlain.tu-dominio.tld with your own domain pointing to your self-hosted machine.
+
+everlain.tu-dominio.tld {
+    encode zstd gzip
+
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "strict-origin-when-cross-origin"
+    }
+
+    reverse_proxy 127.0.0.1:3001
+}

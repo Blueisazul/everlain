@@ -5,6 +5,11 @@ Todos los cambios relevantes del proyecto se documentan en este archivo siguiend
 ## [Unreleased — Preparación RC1] - 2026-12-26
 
 ### Added
+- **Mission 13 (Arquitectura Definitiva: Same-Origin Self-Host + GitHub App Broker — `feat/mission13-broker-and-selfhost`):**
+  - **Autenticación sencilla `ID + Contraseña` same-origin (`SelfHostAuthCard`, `/api/auth/change-password`, `ALLOW_SELF_REGISTRATION`):** autodetección de servidor propio vía `GET /api/health` (sin errores 405 en GitHub Pages), rotación segura de contraseña con revocación de sesiones previas y control de registro público.
+  - **GitHub App Broker en servidor (`apps/api/src/github/githubAppBroker.ts`):** firma RS256 JWT nativa (`node:crypto`, cero dependencias nuevas), emisión de tokens temporales con permiso mínimo `contents: write` restringidos a un solo repositorio, renovación automática, revocación y aislamiento estricto por usuario en SQLite (`/api/github/status`, `/api/github/installations/link`, `/api/github/installations/unlink`).
+  - **Despliegue autohospedado reproducible (`deploy/selfhost/`, `docs/SELFHOST-GUIDE.md`):** `.env.example`, `Caddyfile.example` (HTTPS automático Apache-2.0), `everlain.service` (`systemd` Linux) y `start-everlain.ps1` (Windows con backup diario automático de SQLite).
+  - **Documentación y gobernanza:** `NT-36-MISSION-13-ARCHITECTURE.md` y `ADR-010` en `docs/DECISIONS.md`.
 - **Monorepo OSS (coste USD 0)** con `npm workspaces`: `@everlain/core`, `@everlain/web` (React 19 + Vite 6 + Tailwind CSS v4 + RxDB/Dexie + MiniSearch + PWA + Tauri 2) y `@everlain/api` (Hono + `node:sqlite` + `node:crypto` + Sync Gateway).
 - **Organización jerárquica estricta**: `Categorías → Subcategorías → Notas` con validación de integridad y cascada de tombstones (`_deleted`).
 - **Visualización inteligente y editores**: tags visuales vs filas compactas (`Auto`, `Compacto`, `Filas`), comentarios opcionales en segundo plano entre paréntesis, editor individual y editor de colección sobre los mismos registros sin duplicar datos.

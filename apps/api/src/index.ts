@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, extname, join, resolve } from 'node:path';
 import { serve } from '@hono/node-server';
 import { createEverlainApp } from './app.js';
+import { GitHubAppBroker } from './github/githubAppBroker.js';
 import { CouchDbSyncStore } from './sync/couchStore.js';
 import { SqliteSyncStore } from './sync/sqliteStore.js';
 
@@ -37,9 +38,14 @@ const trustedOrigins = process.env.TRUSTED_ORIGINS
   ? process.env.TRUSTED_ORIGINS.split(',').map((s) => s.trim())
   : undefined;
 
+const githubBroker = new GitHubAppBroker({
+  dbPath: resolve(dataDir, 'everlain-github-broker.db'),
+});
+
 const { app } = createEverlainApp({
   authOptions: { dbPath: authDbPath },
   syncStore,
+  githubBroker,
   trustedOrigins,
 });
 
