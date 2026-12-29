@@ -1,0 +1,42 @@
+# Everlain Independent Server Stack (EV-002)
+# 100% OSS · USD 0 · Runs 24/7 on a dedicated mini-PC, Raspberry Pi, or Linux host
+# independent of the user's main computer.
+
+services:
+  everlain-server:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    container_name: everlain-independent-server
+    restart: unless-stopped
+    env_file:
+      - ../selfhost/.env
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "3001"
+      EVERLAIN_DATA_DIR: "/data"
+      EVERLAIN_SYNC_BACKEND: "sqlite"
+    volumes:
+      - everlain_data:/data
+    expose:
+      - "3001"
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: everlain-caddy-https
+    restart: unless-stopped
+    depends_on:
+      everlain-server:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ../selfhost/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  everlain_data:
+  caddy_data:
+  caddy_config:
